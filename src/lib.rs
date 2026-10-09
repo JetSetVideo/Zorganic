@@ -1,0 +1,44 @@
+//! # Maxnager — Rust-SpatialFS
+//!
+//! Phase 1 ("The Atomic Root"): a zero-dependency window, an in-house
+//! software renderer, a centered editable text field with live typography
+//! controls, and the configuration primitive (version, hardware-anchored
+//! Secret_ID, system specs, help).
+//!
+//! Layering (top depends on bottom, never the reverse):
+//!
+//! ```text
+//!   main.rs ─ CLI modes (gui / snapshot / specs)
+//!   platform::macos::window ─ NSApp loop, NSEvent → App input, IME     (HAL)
+//!   headless ─ offscreen frames for tests, benches, screenshots
+//!   render ─ immediate-mode layout + draw, hit list for cursor input
+//!   platform::macos::gfx ─ framebuffer, fills, CoreText glyph cache    (HAL)
+//!   app ─ state machine: Action / Key / Text → state, Effects out
+//!   editor · config · identity · theme · sysinfo · script
+//!   json · crypto · png · stackstr · alloc_count  (pure, portable)
+//! ```
+
+pub mod alloc_count;
+pub mod app;
+pub mod config;
+pub mod crypto;
+pub mod editor;
+pub mod identity;
+pub mod json;
+pub mod png;
+pub mod script;
+pub mod stackstr;
+pub mod sysinfo;
+pub mod theme;
+
+#[cfg(target_os = "macos")]
+pub mod headless;
+#[cfg(target_os = "macos")]
+pub mod platform;
+#[cfg(target_os = "macos")]
+pub mod render;
+
+/// Every Rust heap allocation in the process goes through this counter, so
+/// "zero allocations on the hot path" is a measured fact, not a promise.
+#[global_allocator]
+static GLOBAL: alloc_count::CountingAlloc = alloc_count::CountingAlloc;

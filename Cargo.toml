@@ -1,0 +1,18 @@
+[package]
+name = "maxnager"
+version = "0.1.0-alpha"
+edition = "2024"
+description = "Maxnager (Rust-SpatialFS) — zero-dependency spatial workspace organizer for macOS. Phase 1: The Atomic Root."
+publish = false
+
+# Zero external crates by design. Every byte of rendering, layout, hashing,
+# serialization and image encoding lives in this repository; the only
+# foreign code is the OS itself (libSystem, objc runtime, AppKit, CoreText,
+# CoreGraphics) reached through bare FFI in src/platform/macos/ffi.rs.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

@@ -1,0 +1,129 @@
+//! `maxnager` — entry point and CLI modes.
+
+use maxnager::app::App;
+use maxnager::config::{APP_VERSION, Paths};
+use maxnager::json::Json;
+use maxnager::script;
+use maxnager::sysinfo::SystemSpecs;
+use maxnager::theme::Theme;
+use std::path::PathBuf;
+
+const USAGE: &str = "\
+Maxnager — Rust-SpatialFS (Phase 1: The Atomic Root)
+
+USAGE:
+  maxnager                          open the editor window
+  maxnager --specs                  print hardware profile + config (read-only)
+  maxnager --snapshot OUT.png       render offscreen, write PNG, print JSON report
+  maxnager --gui-snapshot OUT.png   same, but through the real window + event loop
+
+OPTIONS:
+  --script \"OPS\"      simulated input, e.g. \"type:Hi\\n;cmd:=;click:600,24;act:OpenTab=Identity\"
+  --size WxH          snapshot size in points        (default 1280x800)
+  --scale N           backing scale for --snapshot   (default 2)
+  --theme NAME        dark | light | mono (session only)
+  --bench N           steady-state frames to time    (default 240)
+  --exit-after-ms N   GUI: quit after N ms
+  --home DIR          data directory (else $MAXNAGER_HOME or ~/Library/Application Support/Maxnager)
+  --version | --help";
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("maxnager: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let mut mode = "gui";
+    let mut out: Option<PathBuf> = None;
+    let mut script_src = String::new();
+    let mut size = (1280u32, 800u32);
+    let mut scale = 2.0f32;
+    let mut theme: Option<Theme> = None;
+    let mut bench = 240u32;
+    let mut exit_after: Option<u64> = None;
+    let mut home: Option<PathBuf> = None;
+
+    while let Some(a) = args.next() {
+        let mut val = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--version" | "-V" => {
+                println!("maxnager v{APP_VERSION}");
+                return Ok(());
+            }
+            "--specs" => mode = "specs",
+            "--snapshot" => {
+                mode = "snapshot";
+                out = Some(val("--snapshot")?.into());
+            }
+            "--gui-snapshot" => {
+                mode = "gui";
+                out = Some(val("--gui-snapshot")?.into());
+            }
+            "--script" => script_src = val("--script")?,
+            "--size" => {
+                let v = val("--size")?;
+                let (w, h) = v.split_once('x').ok_or("--size expects WxH")?;
+                size = (w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?);
+            }
+            "--scale" => scale = val("--scale")?.parse().map_err(|_| "bad --scale")?,
+            "--theme" => theme = Some(Theme::parse(&val("--theme")?).ok_or("unknown theme")?),
+            "--bench" => bench = val("--bench")?.parse().map_err(|_| "bad --bench")?,
+            "--exit-after-ms" => exit_after = Some(val("--exit-after-ms")?.parse().map_err(|_| "bad --exit-after-ms")?),
+            "--home" => home = Some(val("--home")?.into()),
+            // Finder passes -psn_* to bundled apps on older macOS.
+            s if s.starts_with("-psn_") => {}
+            other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
+        }
+    }
+
+    let paths = match home {
+        Some(h) => Paths::at(h),
+        None => Paths::resolve().map_err(|e| e.to_string())?,
+    };
+    let ops = script::parse(&script_src)?;
+    let specs = SystemSpecs::probe();
+    // Only the interactive window writes to disk; automation is read-only.
+    let persist = mode == "gui" && out.is_none() && ops.is_empty();
+    let mut app = App::new(paths, specs, persist).map_err(|e| format!("startup: {e}"))?;
+    if let Some(t) = theme {
+        app.cfg.theme = t;
+    }
+
+    match mode {
+        "specs" => {
+            let rows = app.spec_rows.iter().map(|(k, v)| (k.to_string(), Json::str(v))).collect();
+            let report = Json::obj(vec![
+                ("version", Json::str(APP_VERSION)),
+                ("hardware", Json::Obj(rows)),
+                ("config_path", Json::str(&app.paths.config.to_string_lossy())),
+                ("config", app.cfg.to_json()),
+            ]);
+            print!("{}", report.to_pretty());
+            Ok(())
+        }
+        "snapshot" => {
+            let opts = maxnager::headless::HeadlessOptions {
+                width_pt: size.0,
+                height_pt: size.1,
+                scale,
+                script: ops,
+                out,
+                bench_frames: bench,
+            };
+            let report = maxnager::headless::run(&mut app, &opts).map_err(|e| e.to_string())?;
+            print!("{}", report.to_json().to_pretty());
+            Ok(())
+        }
+        _ => maxnager::platform::macos::window::run(
+            app,
+            maxnager::platform::macos::window::GuiOptions { script: ops, snapshot: out, exit_after_ms: exit_after },
+        ),
+    }
+}
