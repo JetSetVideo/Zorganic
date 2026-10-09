@@ -5,7 +5,8 @@
 //! open/reveal, Terminal, agent launch, quit). Nothing here knows about
 //! AppKit or pixels, so headless runs exercise exactly the GUI code paths.
 
-use crate::agents::{self, SetSource, Workspace};
+use crate::agents::{self, Org, SetSource, Timer, Workspace};
+use crate::clock::{self, Local};
 use crate::ai::{self, AiEvent, Provider, Snippet};
 use crate::config::{
     self, APP_VERSION, AppConfig, FONT_FAMILIES, FONT_SIZE_MAX, FONT_SIZE_MIN, InitOutcome, LINE_SPACING_MAX,
@@ -85,12 +86,13 @@ pub enum View {
     List,
     Grid,
     Sets,
+    Team,
     Results,
     Notes,
 }
 
 impl View {
-    pub const TOOLBAR: [View; 7] = [View::Globe, View::Rings, View::Carousel, View::List, View::Grid, View::Sets, View::Notes];
+    pub const TOOLBAR: [View; 8] = [View::Globe, View::Rings, View::Carousel, View::List, View::Grid, View::Sets, View::Team, View::Notes];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -100,6 +102,7 @@ impl View {
             View::List => "List",
             View::Grid => "Grid",
             View::Sets => "Sets",
+            View::Team => "Team",
             View::Results => "Results",
             View::Notes => "Notes",
         }
@@ -113,6 +116,7 @@ impl View {
             View::List => "☰",
             View::Grid => "▦",
             View::Sets => "∩",
+            View::Team => "🕐",
             View::Results => "🔎",
             View::Notes => "✎",
         }
@@ -126,6 +130,7 @@ impl View {
             View::List => "list",
             View::Grid => "grid",
             View::Sets => "sets",
+            View::Team => "team",
             View::Results => "results",
             View::Notes => "notes",
         }
@@ -133,7 +138,7 @@ impl View {
 
     pub fn parse(s: &str) -> Option<View> {
         let s = s.trim().to_ascii_lowercase();
-        [View::Globe, View::Rings, View::Carousel, View::List, View::Grid, View::Sets, View::Results, View::Notes]
+        [View::Globe, View::Rings, View::Carousel, View::List, View::Grid, View::Sets, View::Team, View::Results, View::Notes]
             .into_iter()
             .find(|v| v.id() == s || v.name().eq_ignore_ascii_case(&s))
     }
@@ -213,6 +218,7 @@ pub enum Field {
     AiModel,
     AiKey,
     RagEndpoint,
+    Message,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -291,6 +297,20 @@ pub enum Action {
     SkillDelete,
     Unassign(u32),
     ExportManifest,
+    // team: calendars, timers, templates, sharing, messages
+    SetOrg(Org),
+    ToggleHour(u8, u8),
+    SchedulePreset(u8),
+    TimerStart(u32),
+    TimerStop,
+    ToggleShareCalendar,
+    ShareSpace(u32),
+    SaveTemplate,
+    FromTemplate(u8),
+    SpeakAs(u32),
+    MessageTo(u32),
+    SendMessage,
+    AgentReply,
     // storage & keyboard
     Rescan,
     ToggleHidden,
@@ -339,6 +359,21 @@ impl Action {
             "AskAi" => Action::AskAi,
             "AgentNew" => Action::AgentNew,
             "Assign" => Action::AssignAgent(n()?),
+            "Org" => Action::SetOrg(if arg.eq_ignore_ascii_case("flat") { Org::Flat } else { Org::Hierarchy }),
+            "Hour" => {
+                let (d, h) = arg.split_once(',')?;
+                Action::ToggleHour(d.trim().parse().ok()?, h.trim().parse().ok()?)
+            }
+            "Preset" => Action::SchedulePreset(n()? as u8),
+            "Timer" => Action::TimerStart(n()?),
+            "TimerStop" => Action::TimerStop,
+            "Share" => Action::ShareSpace(n()?),
+            "SaveTemplate" => Action::SaveTemplate,
+            "Template" => Action::FromTemplate(n()? as u8),
+            "SpeakAs" => Action::SpeakAs(n()?),
+            "To" => Action::MessageTo(n()?),
+            "Send" => Action::SendMessage,
+            "Reply" => Action::AgentReply,
             "AgentSelect" => Action::AgentSelect(n()?),
             "Launch" => Action::LaunchAgent(n()?),
             "SubagentNew" => Action::SubagentNew,
@@ -413,6 +448,10 @@ pub struct Cam {
     pub scroll_max: f32,
     pub flip: f32,
     pub flip_target: f32,
+    /// Globe / circles "dive": 0 → 1 as an opened folder flies to the centre.
+    pub fly: f32,
+    /// Screen point (pt) the opened folder started from.
+    pub fly_from: (f32, f32),
     pub dragging: bool,
 }
 
@@ -433,6 +472,8 @@ impl Default for Cam {
             scroll_max: 0.0,
             flip: 0.0,
             flip_target: 0.0,
+            fly: 1.0,
+            fly_from: (0.0, 0.0),
             dragging: false,
         }
     }
@@ -478,6 +519,7 @@ impl Cam {
         }
         moving |= ease(&mut self.unroll, self.unroll_target, 7.0);
         moving |= ease(&mut self.flip, self.flip_target, 8.0);
+        moving |= ease(&mut self.fly, 1.0, 5.5);
         moving
     }
 }
@@ -513,6 +555,9 @@ pub struct Ui {
     pub key_draft: String,
     pub capture: Option<u8>,
     pub scale: f32,
+    pub speak_as: u32,
+    pub msg_to: u32,
+    pub msg_draft: String,
     zoom_acc: f32,
 }
 
@@ -589,6 +634,9 @@ pub struct InspectCache {
 }
 
 pub struct App {
+    #[cfg(target_os = "macos")]
+    pub globe: crate::scene::GlobeLayout,
+    globe_key: (u64, u32, usize),
     pub inspect: InspectCache,
     pub cfg: AppConfig,
     pub specs: SystemSpecs,
@@ -626,6 +674,11 @@ pub struct App {
     sets_gen: u64,
     pub agent_sel: Option<u32>,
     pub skill_sel: Option<u32>,
+    /// Local wall clock, refreshed every tick.
+    pub local: Local,
+    pub chat_busy: bool,
+    chat_rx: Option<Receiver<AiEvent>>,
+    chat_agent: u32,
 }
 
 impl App {
@@ -648,6 +701,9 @@ impl App {
         }
         let view = cfg.view;
         let mut app = App {
+            #[cfg(target_os = "macos")]
+            globe: Default::default(),
+            globe_key: (0, u32::MAX, 0),
             inspect: InspectCache::default(),
             cfg,
             specs,
@@ -673,6 +729,9 @@ impl App {
                 key_draft: String::new(),
                 capture: None,
                 scale: 2.0,
+                speak_as: 0,
+                msg_to: 0,
+                msg_draft: String::new(),
                 zoom_acc: 0.0,
             },
             hits: Vec::with_capacity(512),
@@ -703,6 +762,10 @@ impl App {
             ws,
             ws_dirty: false,
             sets_gen: 1,
+            local: clock::now(),
+            chat_busy: false,
+            chat_rx: None,
+            chat_agent: 0,
         };
         if app.ui.view == View::Notes {
             app.ui.focus = Focus::Notes;
@@ -793,6 +856,16 @@ impl App {
         }
         let max = self.items.len().saturating_sub(1) as f32;
         self.cam.carousel = self.cam.carousel.clamp(0.0, max);
+    }
+
+    /// Recompute the globe layout only when the shown items change.
+    #[cfg(target_os = "macos")]
+    pub fn refresh_globe(&mut self) {
+        let key = (self.tree.generation ^ ((self.search.active as u64) << 63) ^ self.search.results.len() as u64, self.cwd, self.items.len());
+        if key != self.globe_key {
+            self.globe_key = key;
+            self.globe = crate::scene::globe_layout(self);
+        }
     }
 
     /// Keep the inspector's strings in sync (allocates only on change).
@@ -1043,6 +1116,7 @@ impl App {
             Field::AiModel => &self.cfg.ai.model,
             Field::AiKey => &self.ui.key_draft,
             Field::RagEndpoint => &self.cfg.ai.rag_endpoint,
+            Field::Message => &self.ui.msg_draft,
         }
     }
 
@@ -1057,6 +1131,7 @@ impl App {
             Field::AiModel => &mut self.cfg.ai.model,
             Field::AiKey => &mut self.ui.key_draft,
             Field::RagEndpoint => &mut self.cfg.ai.rag_endpoint,
+            Field::Message => &mut self.ui.msg_draft,
         })
     }
 
@@ -1357,13 +1432,11 @@ impl App {
             }
             Action::LaunchAgent(agent) => {
                 let Some(a) = self.ws.agent(agent) else { return };
-                let cmd = a.command.trim().to_string();
-                let eff = self.ws.effective_rights(agent);
-                match self.ws.territory(agent).first() {
-                    None => self.toast(format!("{} has no territory — select a folder and assign it first", a.name)),
-                    Some(_) if eff & agents::X == 0 => self.toast(format!("{} lacks the X (execute) right", a.name)),
-                    Some(t) => {
-                        let dir = PathBuf::from(*t);
+                let (name, cmd) = (a.name.clone(), a.command.trim().to_string());
+                match self.ws.launch_target(agent) {
+                    Err(d) => self.toast(format!("{name} cannot launch: {}", d.explain())),
+                    Ok(t) => {
+                        let dir = PathBuf::from(t);
                         let dir = if dir.is_dir() { dir } else { dir.parent().map(PathBuf::from).unwrap_or(dir) };
                         self.effects.push(Effect::Launch(dir, if cmd.is_empty() { "claude".into() } else { cmd }));
                     }
@@ -1406,6 +1479,98 @@ impl App {
                     }
                 }
             }
+            Action::SetOrg(o) => {
+                self.ws.org = o;
+                self.persist_ws();
+                self.toast(format!("Organisation: {} — {}", o.name(), match o {
+                    Org::Hierarchy => "rights capped by parents, chain-of-command messaging",
+                    Org::Flat => "own rights, open messaging",
+                }));
+            }
+            Action::ToggleHour(d, h) => {
+                if let Some(id) = self.agent_sel {
+                    self.ws.toggle_hour(id, d, h);
+                    self.persist_ws();
+                }
+            }
+            Action::SchedulePreset(p) => {
+                if let Some(a) = self.agent_sel.and_then(|id| self.ws.agent_mut(id)) {
+                    a.schedule = match p {
+                        0 => agents::WEEK_OFFICE,
+                        1 => agents::WEEK_NIGHT,
+                        2 => agents::WEEK_ALWAYS,
+                        _ => agents::WEEK_NONE,
+                    };
+                    self.persist_ws();
+                }
+            }
+            Action::TimerStart(secs) => {
+                let now = self.now_unix();
+                if let Some(a) = self.agent_sel.and_then(|id| self.ws.agent_mut(id)) {
+                    a.timer = Some(Timer { start: now, secs });
+                    self.persist_ws();
+                }
+            }
+            Action::TimerStop => {
+                if let Some(a) = self.agent_sel.and_then(|id| self.ws.agent_mut(id)) {
+                    a.timer = None;
+                    self.persist_ws();
+                }
+            }
+            Action::ToggleShareCalendar => {
+                if let Some(a) = self.agent_sel.and_then(|id| self.ws.agent_mut(id)) {
+                    a.share_calendar = !a.share_calendar;
+                    self.persist_ws();
+                }
+            }
+            Action::ShareSpace(to) => {
+                let Some(from) = self.agent_sel else { return };
+                // Share the selected node if any, else the sharer's first territory.
+                let path = self
+                    .selected
+                    .and_then(|id| self.path_string(id))
+                    .or_else(|| self.ws.assignments.iter().find(|s| s.agent == from).map(|s| s.path.clone()));
+                let names = (self.ws.agent(from).map(|a| a.name.clone()), self.ws.agent(to).map(|a| a.name.clone()));
+                match (path, names) {
+                    (Some(p), (Some(f), Some(t))) => match self.ws.share_space(from, to, &p, agents::R | agents::W) {
+                        Ok(r) => {
+                            self.persist_ws();
+                            let tail = p.rsplit('/').next().unwrap_or(&p).to_string();
+                            self.toast(format!("{f} shared “{tail}” with {t} ({})", if r & agents::W != 0 { "read + write" } else { "read" }));
+                        }
+                        Err(d) => self.toast(format!("{f} cannot share: {}", d.explain())),
+                    },
+                    _ => self.toast("Select a sharing agent with a territory first".into()),
+                }
+            }
+            Action::SaveTemplate => {
+                if let Some(i) = self.agent_sel.and_then(|id| self.ws.save_template(id)) {
+                    let n = self.ws.templates[i].name.clone();
+                    self.persist_ws();
+                    self.toast(format!("Template “{n}” saved — reuse it from the Team view"));
+                }
+            }
+            Action::FromTemplate(i) => {
+                let parent = if self.ws.org == Org::Hierarchy { self.agent_sel } else { None };
+                if let Some(id) = self.ws.from_template(i as usize, parent) {
+                    self.agent_sel = Some(id);
+                    self.persist_ws();
+                }
+            }
+            Action::SpeakAs(id) => self.ui.speak_as = id,
+            Action::MessageTo(id) => self.ui.msg_to = id,
+            Action::SendMessage => {
+                let text = std::mem::take(&mut self.ui.msg_draft);
+                let now = self.now_unix();
+                match self.ws.post(self.ui.speak_as, self.ui.msg_to, &text, now) {
+                    Ok(()) => self.persist_ws(),
+                    Err(d) => {
+                        self.ui.msg_draft = text;
+                        self.toast(format!("Not sent: {}", d.explain()));
+                    }
+                }
+            }
+            Action::AgentReply => self.agent_reply(),
             Action::Rescan => self.rescan(),
             Action::ToggleHidden => {
                 self.cfg.show_hidden = !self.cfg.show_hidden;
@@ -1432,6 +1597,86 @@ impl App {
         }
         if save_cfg {
             self.persist_cfg();
+        }
+        self.dirty = true;
+    }
+
+    /// System prompt describing who the agent is and what it may touch.
+    pub fn agent_brief(&self, id: u32) -> Option<String> {
+        let a = self.ws.agent(id)?;
+        let eff = self.ws.effective_rights(id);
+        let rights: Vec<&str> = agents::RIGHTS.iter().filter(|(b, _, _)| eff & b != 0).map(|(_, _, n)| *n).collect();
+        let skills: Vec<&str> = a.skills.iter().filter_map(|s| self.ws.skill(*s)).map(|s| s.name.as_str()).collect();
+        // Only paths the agent can actually read are disclosed to the model.
+        let readable: Vec<&str> = self.ws.territory(id).into_iter().filter(|p| self.ws.can_access(id, p, agents::R).is_ok()).collect();
+        let duty = if self.ws.on_duty(id, &self.local) { "on duty" } else { "off duty" };
+        let parent = a.parent.and_then(|p| self.ws.agent(p)).map_or("none", |p| p.name.as_str());
+        Some(format!(
+            "You are {name}, an agent in a {org} managed by Maxnager (local time {time}, you are {duty}). \
+             Parent: {parent}. Effective rights: {rights}. Skills: {skills}. \
+             Territory you may read: {terr}. Never claim to read or change anything outside it, \
+             and refuse actions your rights do not allow. Reply in 1–4 sentences, in the language used by the team.",
+            name = a.name,
+            org = self.ws.org.name(),
+            time = self.local,
+            rights = if rights.is_empty() { "none".into() } else { rights.join(", ") },
+            skills = if skills.is_empty() { "none".into() } else { skills.join(", ") },
+            terr = if readable.is_empty() { "none".into() } else { readable.join(", ") },
+        ))
+    }
+
+    /// The agent's view of the conversation: messages it sent, received or that were broadcast.
+    pub fn agent_transcript(&self, id: u32) -> String {
+        let mut out = String::new();
+        let name = |who: u32| if who == 0 { "User".to_string() } else { self.ws.agent(who).map_or("?".into(), |a| a.name.clone()) };
+        let visible: Vec<&agents::Message> = self.ws.messages.iter().filter(|m| m.to == 0 || m.to == id || m.from == id).collect();
+        for m in visible.iter().rev().take(15).rev() {
+            let to = if m.to == 0 { "all".to_string() } else { name(m.to) };
+            out.push_str(&format!("{} → {}: {}\n", name(m.from), to, m.text));
+        }
+        if out.is_empty() {
+            out.push_str("(no messages yet — introduce yourself and your plan)\n");
+        }
+        out
+    }
+
+    fn agent_reply(&mut self) {
+        let Some(id) = (if self.ui.speak_as != 0 { Some(self.ui.speak_as) } else { self.agent_sel }) else {
+            self.toast("Pick an agent to reply as".into());
+            return;
+        };
+        if !self.cfg.ai.ready() {
+            self.toast("Agent replies need an AI provider (Settings › AI). Messaging works offline.".into());
+            return;
+        }
+        let Some(system) = self.agent_brief(id) else { return };
+        let user = self.agent_transcript(id);
+        let key = ai::keychain_get(self.cfg.ai.provider.id());
+        self.chat_busy = true;
+        self.chat_agent = id;
+        self.chat_rx = Some(ai::spawn_chat(self.cfg.ai.clone(), key, system, user));
+    }
+
+    fn poll_chat(&mut self) {
+        let Some(rx) = &self.chat_rx else { return };
+        let Ok(ev) = rx.try_recv() else { return };
+        self.chat_busy = false;
+        self.chat_rx = None;
+        match ev {
+            AiEvent::Answer(text) => {
+                let id = self.chat_agent;
+                // Reply to whoever spoke last to this agent, within the rules.
+                let last = self.ws.messages.iter().rev().find(|m| m.to == id || m.to == 0).map_or(0, |m| m.from);
+                let to = if last != id && self.ws.can_message(id, last).is_ok() { last } else { 0 };
+                let now = self.now_unix();
+                if let Err(d) = self.ws.post(id, to, &text, now) {
+                    self.toast(format!("Reply blocked: {}", d.explain()));
+                } else {
+                    self.persist_ws();
+                }
+            }
+            AiEvent::Error(e) => self.toast(format!("Agent reply failed: {e}")),
+            AiEvent::Retrieved(_) => {}
         }
         self.dirty = true;
     }
@@ -1482,10 +1727,14 @@ impl App {
                 self.field_changed(f);
             }
             Focus::None => {
-                // Type-to-search from any spatial view.
+                // Type-to-chat in the Team view, type-to-search everywhere else.
                 if s.chars().any(|c| !c.is_control() && !c.is_whitespace()) {
-                    self.set_focus(Focus::Field(Field::Search));
-                    self.search.text.clear();
+                    if self.ui.view == View::Team {
+                        self.set_focus(Focus::Field(Field::Message));
+                    } else {
+                        self.set_focus(Focus::Field(Field::Search));
+                        self.search.text.clear();
+                    }
                     self.on_text(s);
                 }
             }
@@ -1566,6 +1815,7 @@ impl App {
             Key::Enter => match f {
                 Field::Search => self.deep_search(),
                 Field::AiKey => self.dispatch(Action::SaveKey),
+                Field::Message => self.dispatch(Action::SendMessage),
                 _ => self.set_focus(Focus::None),
             },
             Key::Escape => {
@@ -1745,7 +1995,7 @@ impl App {
             }
             Some(Action::FieldText) | None => {}
             Some(a) => {
-                let keeps_focus = matches!(a, Action::Focus(_) | Action::SaveKey | Action::DeepSearch | Action::AskAi | Action::PanelBlock);
+                let keeps_focus = matches!(a, Action::Focus(_) | Action::SaveKey | Action::DeepSearch | Action::AskAi | Action::PanelBlock | Action::SendMessage | Action::AgentReply | Action::SpeakAs(_) | Action::MessageTo(_));
                 if !keeps_focus && matches!(self.ui.focus, Focus::Field(_)) {
                     self.set_focus(Focus::None);
                 }
@@ -1796,6 +2046,17 @@ impl App {
         match p.hit.filter(|_| self.hit_test(x, y) == p.hit) {
             Some(Action::Select(id)) => {
                 self.set_focus(Focus::None);
+                let node = self.tree.node(id);
+                let diveable = node.is_dir && node.cat != Category::App && id != self.cwd;
+                if matches!(self.ui.view, View::Globe | View::Rings) && diveable && !self.search.active {
+                    // Fly the folder to the centre and open its children around it.
+                    self.cam.fly_from = (x, y);
+                    self.enter(id);
+                    self.selected = Some(id);
+                    self.cam.fly = 0.0;
+                    self.dirty = true;
+                    return;
+                }
                 if p.clicks >= 2 {
                     if self.search.active && self.ui.view == View::Results {
                         self.reveal_in_place(id);
@@ -1879,6 +2140,7 @@ impl App {
             || self.cam.vscroll != 0.0
             || self.cam.unroll != self.cam.unroll_target
             || self.cam.flip != self.cam.flip_target
+            || self.cam.fly < 1.0
             || (self.cam.carousel - self.cam.carousel.round()).abs() > 0.001
     }
 
@@ -1901,6 +2163,12 @@ impl App {
         }
         self.refresh_items();
         self.poll_ai();
+        self.poll_chat();
+        let local = clock::local(self.now_unix());
+        if local.min != self.local.min || (self.ui.view == View::Team && local.sec != self.local.sec) {
+            self.dirty = true;
+        }
+        self.local = local;
         if self.cam.step(dt, self.items.len()) {
             self.dirty = true;
         }
@@ -1928,9 +2196,12 @@ impl App {
         if self.indexer.as_ref().is_some_and(Indexer::busy) {
             t = t.min(0.03);
         }
-        if self.search.busy {
+        if self.search.busy || self.chat_busy {
             t = t.min(0.1);
         }
+        // Clock: next minute; Team view ticks every second for timers/needles.
+        let secs = if self.ui.view == View::Team { 1 } else { self.local.secs_to_next_minute().max(1) };
+        t = t.min(secs as f64);
         if self.ui.focused && self.ui.focus != Focus::None {
             let phase = (now - self.ui.blink_epoch).max(0.0) / CARET_BLINK_S;
             t = t.min((phase.floor() + 1.0 - phase) * CARET_BLINK_S);

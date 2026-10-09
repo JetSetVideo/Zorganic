@@ -103,6 +103,11 @@ fn gauntlet_every_view_and_panel_is_allocation_free() {
     app.search.text = "kind:code".into();
     app.dispatch(Action::ResultsToSet(1));
     app.dispatch(Action::CloseResults);
+    // Team view with a running timer and a conversation.
+    app.dispatch(Action::FromTemplate(1));
+    app.dispatch(Action::TimerStart(1500));
+    app.ui.msg_draft = "kickoff".into();
+    app.dispatch(Action::SendMessage);
     let states: Vec<(View, Panel, Option<Tab>, Option<AgentTab>)> = vec![
         (View::Globe, Panel::None, None, None),
         (View::Rings, Panel::None, None, None),
@@ -111,6 +116,7 @@ fn gauntlet_every_view_and_panel_is_allocation_free() {
         (View::Grid, Panel::None, None, None),
         (View::Sets, Panel::None, None, None),
         (View::Notes, Panel::None, None, None),
+        (View::Team, Panel::None, None, None),
         (View::Carousel, Panel::Settings, Some(Tab::General), None),
         (View::Carousel, Panel::Settings, Some(Tab::Shortcuts), None),
         (View::Carousel, Panel::Settings, Some(Tab::Ai), None),
@@ -196,7 +202,24 @@ fn gauntlet_three_click_law() {
         assert_eq!(at(&format!("SetView({v:?})")), 1);
     }
     assert_eq!(at("AssignAgent"), 1, "assigning an agent to the selected node is one click in the inspector");
-    for k in ["OpenTab(Shortcuts)", "OpenTab(Ai)", "OpenTab(Identity)", "AgentNew", "SubagentNew", "AgentRight", "LaunchAgent", "SetOperator(Xor)", "ShowSetResult", "SetTheme(Light)"] {
+    for k in [
+        "OpenTab(Shortcuts)",
+        "OpenTab(Ai)",
+        "OpenTab(Identity)",
+        "AgentNew",
+        "SubagentNew",
+        "AgentRight",
+        "LaunchAgent",
+        "SetOperator(Xor)",
+        "ShowSetResult",
+        "SetTheme(Light)",
+        "SetOrg(Flat)",
+        "ToggleHour(0, 9)",
+        "TimerStart(1500)",
+        "SendMessage",
+        "FromTemplate(0)",
+        "SchedulePreset(1)",
+    ] {
         assert_eq!(at(k), 2, "{k} must be secondary (2 clicks)");
     }
     for k in ["RegenerateSecret", "CopySecret", "Rebind(0)", "ExportManifest", "SetProvider(Anthropic)", "SetLayout(Azerty)", "Rescan"] {
@@ -339,5 +362,53 @@ fn gauntlet_frame_budget_on_a_2000_item_folder() {
         eprintln!("{view:?}: p50 {:.2} ms  max {:.2} ms (budget {budget})", t[15], t[29]);
         assert!(t[15] < budget, "{view:?} p50 {:.2} ms over {budget} ms", t[15]);
     }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gauntlet_globe_dive_and_team_enforcement_by_cursor() {
+    let (mut app, mut g, root) = boot("dive", 0);
+    app.cd(".");
+    click(&mut app, &mut g, Action::SetView(View::Globe));
+    // Click a folder: it flies to the centre and opens.
+    let src = app.resolve("src").unwrap();
+    click(&mut app, &mut g, Action::Select(src));
+    assert_eq!(app.cwd, src, "single click on a folder dives into it");
+    assert!(app.cam.fly < 0.1, "fly-in animation started");
+    app.settle();
+    assert_eq!(app.cam.fly, 1.0);
+    render::frame(&mut app, &mut g);
+    // Children carry honest share sizes; the centre goes back up.
+    let core = app.resolve("src/core").unwrap();
+    assert!(app.hits.iter().any(|h| h.action == Action::Select(core)));
+    click(&mut app, &mut g, Action::NavUp);
+    assert_ne!(app.cwd, src);
+
+    // Team: hierarchy blocks a grandchild from talking to the root.
+    click(&mut app, &mut g, Action::SetView(View::Team));
+    let lead = app.ws.agents[0].id;
+    click(&mut app, &mut g, Action::AgentSelect(lead));
+    click(&mut app, &mut g, Action::FromTemplate(1)); // Coder under lead
+    let coder = app.agent_sel.unwrap();
+    click(&mut app, &mut g, Action::FromTemplate(0)); // Reader under Coder
+    let reader = app.agent_sel.unwrap();
+    assert_eq!(app.ws.agent(reader).unwrap().parent, Some(coder));
+    click(&mut app, &mut g, Action::SpeakAs(reader));
+    click(&mut app, &mut g, Action::MessageTo(lead));
+    app.on_text("status?");
+    click(&mut app, &mut g, Action::SendMessage);
+    assert!(app.ws.messages.is_empty(), "chain of command enforced");
+    assert_eq!(app.ui.msg_draft, "status?", "a refused draft is kept");
+    click(&mut app, &mut g, Action::SetOrg(maxnager::agents::Org::Flat));
+    click(&mut app, &mut g, Action::SendMessage);
+    assert_eq!(app.ws.messages.len(), 1, "flat team: open floor");
+    // Calendar: clicking an hour cell toggles it.
+    click(&mut app, &mut g, Action::AgentSelect(coder));
+    let before = app.ws.agent(coder).unwrap().schedule[2];
+    click(&mut app, &mut g, Action::ToggleHour(2, 20));
+    assert_eq!(app.ws.agent(coder).unwrap().schedule[2], before ^ (1 << 20));
+    // Launch is refused without territory, then without X.
+    app.dispatch(Action::LaunchAgent(reader));
+    assert!(app.effects.is_empty());
     let _ = std::fs::remove_dir_all(root);
 }

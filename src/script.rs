@@ -23,6 +23,8 @@ pub enum ScriptOp {
     Cd(String),
     /// Select a node by path.
     Sel(String),
+    /// Click wherever the node at this path is drawn right now (cursor test).
+    ClickOn(String),
     Scroll(f32),
     Act(Action),
 }
@@ -94,6 +96,7 @@ pub fn parse(src: &str) -> Result<Vec<ScriptOp>, String> {
             }
             "cd" => ScriptOp::Cd(arg.trim().to_string()),
             "sel" => ScriptOp::Sel(arg.trim().to_string()),
+            "clickon" => ScriptOp::ClickOn(arg.trim().to_string()),
             "wait" => ScriptOp::Wait(arg.trim().parse().map_err(|_| format!("bad wait {arg:?}"))?),
             "move" => {
                 let (x, y) = xy(arg)?;

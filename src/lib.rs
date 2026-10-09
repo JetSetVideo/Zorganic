@@ -22,6 +22,7 @@ pub mod agents;
 pub mod ai;
 pub mod alloc_count;
 pub mod app;
+pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod editor;

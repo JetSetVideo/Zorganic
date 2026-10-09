@@ -10,16 +10,16 @@ Mac (Home, iCloud Drive, cloud-provider folders, external volumes). It has
 algebra over "spaces", and an agents harness (agents, sub-agents, rights,
 shared skills, territories, `harness.json`).
 
-| Globe | Carousel ⇄ 2.5D list | Sets (A ∩ B) |
+| Glass globe (share-sized, click to dive) | Share sunburst | Team: calendar rings, timers, channel |
 |---|---|---|
-| ![](docs/frames/10_globe.png) | ![](docs/frames/13_list_inspector.png) | ![](docs/frames/15_sets.png) |
+| ![](docs/frames/20_globe_shares.png) | ![](docs/frames/21_sunburst.png) | ![](docs/frames/22_team.png) |
 
 ## Run
 
 ```sh
 cargo run --release                 # open the window
 ./scripts/bundle.sh && open dist/Maxnager.app
-cargo test --release                # 60 unit tests + 6 Gauntlet suites
+cargo test --release                # 67 unit tests + 7 Gauntlet suites
 ```
 
 | Mode | Command |
@@ -42,6 +42,10 @@ write.
 | drag | orbit Globe / Circles, spin the Carousel, scroll lists |
 | wheel | zoom Globe / Circles, turn the Carousel, scroll lists; ⌘-wheel resizes text |
 | ◀ ▲ · mouse back button · breadcrumbs | history back, parent folder, jump anywhere |
+
+**Globe and Circles show storage shares.** Box size or arc angle is the item's share of the folder, clamped so tiny items stay visible, and labels show the true %. Click a folder and it flies to the centre and opens; click the centre to go back up.
+
+**🕐 Team** (or click the clock): agents as spheres wrapped in a 24 h calendar ring, with a week grid you click to set hours, timers, templates, shared calendars and spaces, Hierarchy vs Flat organisation, and a team channel. Every agent action goes through one rights gate; see [docs/PHASE3_5_TEAM_AND_SHARES.md](docs/PHASE3_5_TEAM_AND_SHARES.md).
 
 **Views:** 🌐 Globe · ◎ Circles · 🎞 Carousel (⇣ unrolls into the 2.5D list,
 ⟲ flips a case to its metadata back) · ☰ List · ▦ Grid · ∩ Sets · ✎ Notes.
@@ -76,6 +80,7 @@ src/
   query.rs             offline search language, natural-language hints, set algebra
   agents.rs            agents / sub-agents / rights / shared skills / territories / manifest
   ai.rs                BM25 retrieval, RAG + LLM providers via system curl, Keychain
+  clock.rs             local time via localtime_r, durations
   shortcuts.rs         rebindable ⌘-shortcuts, AZERTY preset + detection
   scene.rs             software 3D/2.5D scenes: globe, circles, carousel⇄list, grid, Venn, results
   editor.rs            TextBuffer for Notes: UTF-8 + line index, cursor on char boundaries
@@ -93,4 +98,4 @@ docs/                  Phase 1 execution plan, Gauntlet record, frames
 ```
 
 Gauntlet records: [Phase 1](docs/PHASE1_EXECUTION_PLAN.md) ·
-[Phases 2–3](docs/PHASE2_3_GAUNTLET.md).
+[Phases 2–3](docs/PHASE2_3_GAUNTLET.md) · [Phase 3.5](docs/PHASE3_5_TEAM_AND_SHARES.md).

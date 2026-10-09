@@ -199,8 +199,10 @@ fn prompt(query: &str, ctx: &[Snippet]) -> String {
     p
 }
 
-/// (url, extra headers, secret header name, body).
-pub fn build_request(cfg: &AiConfig, query: &str, ctx: &[Snippet]) -> Result<(String, Vec<(String, String)>, &'static str, String), String> {
+type Request = (String, Vec<(String, String)>, &'static str, String);
+
+/// Generic chat request: one system prompt + one user turn.
+pub fn build_chat(cfg: &AiConfig, system: &str, user: &str) -> Result<Request, String> {
     let url = cfg.endpoint.trim().to_string();
     if url.is_empty() {
         return Err("no endpoint configured (Settings › AI)".into());
@@ -215,7 +217,7 @@ pub fn build_request(cfg: &AiConfig, query: &str, ctx: &[Snippet]) -> Result<(St
             Json::obj(vec![
                 ("model", Json::str(&cfg.model)),
                 ("max_tokens", Json::Num(800.0)),
-                ("messages", Json::Arr(vec![msg("system", SYSTEM), msg("user", &prompt(query, ctx))])),
+                ("messages", Json::Arr(vec![msg("system", system), msg("user", user)])),
             ])
             .to_pretty(),
         ),
@@ -226,8 +228,8 @@ pub fn build_request(cfg: &AiConfig, query: &str, ctx: &[Snippet]) -> Result<(St
             Json::obj(vec![
                 ("model", Json::str(&cfg.model)),
                 ("max_tokens", Json::Num(800.0)),
-                ("system", Json::str(SYSTEM)),
-                ("messages", Json::Arr(vec![msg("user", &prompt(query, ctx))])),
+                ("system", Json::str(system)),
+                ("messages", Json::Arr(vec![msg("user", user)])),
             ])
             .to_pretty(),
         ),
@@ -235,28 +237,53 @@ pub fn build_request(cfg: &AiConfig, query: &str, ctx: &[Snippet]) -> Result<(St
             url,
             Vec::new(),
             "Authorization: Bearer ",
-            Json::obj(vec![
-                ("query", Json::str(query)),
-                ("model", Json::str(&cfg.model)),
-                (
-                    "context",
-                    Json::Arr(
-                        ctx.iter()
-                            .map(|s| {
-                                Json::obj(vec![
-                                    ("path", Json::str(&s.path)),
-                                    ("line", Json::Num(s.line as f64)),
-                                    ("text", Json::str(&s.text)),
-                                    ("score", Json::Num(s.score as f64)),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                ),
-            ])
-            .to_pretty(),
+            Json::obj(vec![("system", Json::str(system)), ("query", Json::str(user)), ("model", Json::str(&cfg.model))]).to_pretty(),
         ),
     })
+}
+
+/// Search request: the custom ("Jev") endpoint also receives structured context.
+pub fn build_request(cfg: &AiConfig, query: &str, ctx: &[Snippet]) -> Result<Request, String> {
+    if cfg.provider != Provider::Custom {
+        return build_chat(cfg, SYSTEM, &prompt(query, ctx));
+    }
+    let (url, headers, secret, _) = build_chat(cfg, SYSTEM, query)?;
+    let body = Json::obj(vec![
+        ("query", Json::str(query)),
+        ("model", Json::str(&cfg.model)),
+        (
+            "context",
+            Json::Arr(
+                ctx.iter()
+                    .map(|s| {
+                        Json::obj(vec![
+                            ("path", Json::str(&s.path)),
+                            ("line", Json::Num(s.line as f64)),
+                            ("text", Json::str(&s.text)),
+                            ("score", Json::Num(s.score as f64)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+    .to_pretty();
+    Ok((url, headers, secret, body))
+}
+
+/// Background chat call (agent replies in the Team view).
+pub fn spawn_chat(cfg: AiConfig, key: Option<String>, system: String, user: String) -> mpsc::Receiver<AiEvent> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let ev = build_chat(&cfg, &system, &user)
+            .and_then(|(url, headers, secret_hdr, body)| http_post(&url, &headers, key.map(|k| format!("{secret_hdr}{k}")), &body, 90))
+            .and_then(|b| parse_answer(cfg.provider, &b));
+        let _ = tx.send(match ev {
+            Ok(a) => AiEvent::Answer(a),
+            Err(e) => AiEvent::Error(e),
+        });
+    });
+    rx
 }
 
 pub fn parse_answer(p: Provider, body: &str) -> Result<String, String> {

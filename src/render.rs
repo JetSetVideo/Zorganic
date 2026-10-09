@@ -180,6 +180,9 @@ pub fn frame(app: &mut App, g: &mut Gfx) {
         app.refresh_spaces();
     }
     app.refresh_inspect();
+    if app.ui.view == View::Globe {
+        app.refresh_globe();
+    }
     let mut hits = std::mem::take(&mut app.hits);
     hits.clear();
     g.clear(pal.primary);
@@ -222,7 +225,7 @@ pub fn frame(app: &mut App, g: &mut Gfx) {
 /// Which right-hand panel is visible (Some(Panel::None) = inspector).
 fn side_panel_kind(app: &App) -> Option<Panel> {
     match app.ui.panel {
-        Panel::None if app.selected.is_some() && app.ui.view != View::Notes => Some(Panel::None),
+        Panel::None if app.selected.is_some() && !matches!(app.ui.view, View::Notes | View::Team) => Some(Panel::None),
         Panel::None => None,
         p => Some(p),
     }
@@ -249,7 +252,17 @@ fn toolbar(app: &App, cx: &mut Cx, w: f32) {
     cx.button(right, by, "🤖 Agents", Action::TogglePanel(Panel::Agents), app.ui.panel == Panel::Agents);
     right -= 6.0 + cx.button_w("◐");
     cx.button(right, by, "◐", Action::CycleTheme, false);
-    right -= 14.0;
+    // Local clock (1 click → Team view with calendars).
+    let clock = stackstr::fmt::<32>(format_args!("{:02}:{:02}", app.local.hour, app.local.min));
+    let cw = cx.measure(FontSlot::UiBold, clock.as_str()) + 18.0;
+    right -= 8.0 + cw;
+    let hovered = cx.hover == Some(Action::SetView(View::Team));
+    if hovered {
+        cx.round(right, by, cw, BTN_H, 7.0, p.secondary.mix(p.on_secondary, 0.12), 1.0);
+    }
+    cx.text_t(FontSlot::UiBold, clock.as_str(), right + 9.0, by, BTN_H, p.on_secondary, false);
+    cx.hit(right, by, cw, BTN_H, Action::SetView(View::Team));
+    right -= 10.0;
     let mut vw = 0.0;
     for v in View::TOOLBAR {
         vw += view_label_w(cx, v, compact) + 4.0;
@@ -678,7 +691,7 @@ fn agents_panel(app: &App, cx: &mut Cx, w: f32, h: f32) {
     cx.g.clip_pop();
 }
 
-fn rights_label(r: u8) -> StackStr<16> {
+pub fn rights_label(r: u8) -> StackStr<16> {
     let mut s = StackStr::<16>::new();
     for (bit, l, _) in RIGHTS {
         let _ = s.write_str(if r & bit != 0 { l } else { "·" });
@@ -1124,6 +1137,17 @@ pub fn apply(app: &mut App, g: &mut Gfx, op: &ScriptOp, clipboard: &mut String) 
         ScriptOp::Cd(p) => {
             if !app.cd(p) {
                 eprintln!("maxnager(headless): cd: no indexed folder {p:?}");
+            }
+        }
+        ScriptOp::ClickOn(p) => {
+            let hit = app.resolve(p).and_then(|id| app.hits.iter().rev().find(|h| h.action == Action::Select(id)).map(|h| h.rect));
+            match hit {
+                Some(r) => {
+                    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                    app.on_mouse_move(x, y);
+                    click(app, g, x, y);
+                }
+                None => eprintln!("maxnager(headless): clickon: {p:?} is not on screen"),
             }
         }
         ScriptOp::Sel(p) => match app.resolve(p) {
