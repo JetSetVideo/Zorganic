@@ -25,7 +25,7 @@ cargo test --release                # 60 unit tests + 6 Gauntlet suites
 | Mode | Command |
 |---|---|
 | Hardware profile + config | `maxnager --specs` |
-| Offscreen frame + perf report | `maxnager --snapshot out.png --script "cmd:=;act:OpenTab=Identity"` |
+| Offscreen frame + perf report | `maxnager --root DIR --snapshot out.png --script "cd:src;act:View=globe;drag:300,600,500,600"` |
 | Real-window frame | `maxnager --gui-snapshot out.png --script "type:hello" --exit-after-ms 1500` |
 
 Data lives in `~/Library/Application Support/Maxnager/`, or in
@@ -72,7 +72,13 @@ spacing, ⌘à to reset. Every shortcut can be rebound.
 src/
   main.rs              CLI modes
   app.rs               platform-agnostic state machine (Action/Key/Text → state, Effects)
-  editor.rs            TextBuffer: UTF-8 + line index, cursor on char boundaries
+  fsindex.rs           storage discovery, index arena, parallel read_dir worker pool
+  query.rs             offline search language, natural-language hints, set algebra
+  agents.rs            agents / sub-agents / rights / shared skills / territories / manifest
+  ai.rs                BM25 retrieval, RAG + LLM providers via system curl, Keychain
+  shortcuts.rs         rebindable ⌘-shortcuts, AZERTY preset + detection
+  scene.rs             software 3D/2.5D scenes: globe, circles, carousel⇄list, grid, Venn, results
+  editor.rs            TextBuffer for Notes: UTF-8 + line index, cursor on char boundaries
   config.rs            AppConfig, atomic 0600 JSON store, boot/recovery lifecycle
   identity.rs          Secret_ID minting + hardware anchor fingerprint
   sysinfo.rs           sysctlbyname / gethostuuid probes, hardware tier → frame budget
@@ -81,7 +87,7 @@ src/
   headless.rs          offscreen frames, benchmark, screenshots
   script.rs            simulated input language for the visual Gauntlet
   json.rs crypto.rs png.rs stackstr.rs alloc_count.rs   in-house primitives
-  platform/macos/      HAL: ffi.rs (raw symbols) · gfx.rs (framebuffer + CoreText) · window.rs (event loop, IME)
+  platform/macos/      HAL: ffi.rs · gfx.rs (framebuffer, polygons, sprites, CoreText) · window.rs (loop, mouse, IME) · shell.rs (open/Terminal)
 tests/gauntlet.rs      double-agent verification, automated
 docs/                  Phase 1 execution plan, Gauntlet record, frames
 ```
