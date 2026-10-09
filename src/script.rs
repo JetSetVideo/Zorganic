@@ -1,7 +1,7 @@
 //! Input scripts — the cursor/keyboard simulator used by the visual Gauntlet.
 //!
-//! `type:Hello\nWorld; key:left+alt; cmd:=; click:600,90; move:10,10;
-//!  scroll:-120; act:OpenTab=Identity`
+//! `type:Hello\nWorld; key:left+alt; cmd:=; click:600,90; dclick:300,200;
+//!  drag:400,300,600,300; move:10,10; scroll:-120; wait:500; act:View=globe`
 //!
 //! `;` separates ops (escape as `\;`), `\n` / `\t` are newline / tab.
 //! Coordinates are window points, top-left origin — the same space real
@@ -15,7 +15,14 @@ pub enum ScriptOp {
     Key(Key, Mods),
     Shortcut(char, Mods),
     Click(f32, f32),
+    DoubleClick(f32, f32),
+    Drag(f32, f32, f32, f32),
     Move(f32, f32),
+    Wait(u32),
+    /// Navigate into a folder by path (absolute, or relative to the first storage).
+    Cd(String),
+    /// Select a node by path.
+    Sel(String),
     Scroll(f32),
     Act(Action),
 }
@@ -76,6 +83,18 @@ pub fn parse(src: &str) -> Result<Vec<ScriptOp>, String> {
                 let (x, y) = xy(arg)?;
                 ScriptOp::Click(x, y)
             }
+            "dclick" => {
+                let (x, y) = xy(arg)?;
+                ScriptOp::DoubleClick(x, y)
+            }
+            "drag" => {
+                let v: Vec<f32> = arg.split(',').map(|n| n.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| format!("bad drag {arg:?}"))?;
+                let [x0, y0, x1, y1] = v[..] else { return Err(format!("drag needs x0,y0,x1,y1: {arg:?}")) };
+                ScriptOp::Drag(x0, y0, x1, y1)
+            }
+            "cd" => ScriptOp::Cd(arg.trim().to_string()),
+            "sel" => ScriptOp::Sel(arg.trim().to_string()),
+            "wait" => ScriptOp::Wait(arg.trim().parse().map_err(|_| format!("bad wait {arg:?}"))?),
             "move" => {
                 let (x, y) = xy(arg)?;
                 ScriptOp::Move(x, y)
@@ -102,7 +121,10 @@ mod tests {
 
     #[test]
     fn parses_all_ops() {
-        let ops = parse(r"type:a\;b\nc; key:left+alt+shift; cmd:=; click:10,20.5; move:1,2; scroll:-30; act:OpenTab=Help").unwrap();
+        let ops = parse(r"type:a\;b\nc; key:left+alt+shift; cmd:=; click:10,20.5; move:1,2; scroll:-30; act:OpenTab=Help; dclick:3,4; drag:1,2,3,4; wait:250").unwrap();
+        assert_eq!(ops[7], ScriptOp::DoubleClick(3.0, 4.0));
+        assert_eq!(ops[8], ScriptOp::Drag(1.0, 2.0, 3.0, 4.0));
+        assert_eq!(ops[9], ScriptOp::Wait(250));
         assert_eq!(ops[0], ScriptOp::Type("a;b\nc".into()));
         assert_eq!(ops[1], ScriptOp::Key(Key::Left, Mods { alt: true, shift: true, ..Mods::default() }));
         assert_eq!(ops[2], ScriptOp::Shortcut('=', Mods { cmd: true, ..Mods::default() }));

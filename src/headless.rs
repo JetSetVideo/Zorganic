@@ -64,6 +64,7 @@ fn round3(v: f32) -> f64 {
 pub fn run(app: &mut App, opts: &HeadlessOptions) -> io::Result<HeadlessReport> {
     let s = opts.scale.max(1.0);
     let mut g = Gfx::new((opts.width_pt as f32 * s) as usize, (opts.height_pt as f32 * s) as usize, s);
+    app.wait_for_index(20.0);
     app.tick(0.0);
     app.set_focused(true);
     render::frame(app, &mut g);
@@ -72,6 +73,9 @@ pub fn run(app: &mut App, opts: &HeadlessOptions) -> io::Result<HeadlessReport> 
         render::apply(app, &mut g, op, &mut clipboard);
         render::frame(app, &mut g);
     }
+    app.wait_for_search(10.0);
+    app.settle();
+    app.dirty = true;
 
     // Steady state: identical frames re-rendered back to back.
     let n = opts.bench_frames as usize;

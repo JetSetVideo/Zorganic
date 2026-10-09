@@ -18,15 +18,20 @@
 //!   json · crypto · png · stackstr · alloc_count  (pure, portable)
 //! ```
 
+pub mod agents;
+pub mod ai;
 pub mod alloc_count;
 pub mod app;
 pub mod config;
 pub mod crypto;
 pub mod editor;
+pub mod fsindex;
 pub mod identity;
 pub mod json;
 pub mod png;
+pub mod query;
 pub mod script;
+pub mod shortcuts;
 pub mod stackstr;
 pub mod sysinfo;
 pub mod theme;
@@ -37,6 +42,8 @@ pub mod headless;
 pub mod platform;
 #[cfg(target_os = "macos")]
 pub mod render;
+#[cfg(target_os = "macos")]
+pub mod scene;
 
 /// Every Rust heap allocation in the process goes through this counter, so
 /// "zero allocations on the hot path" is a measured fact, not a promise.

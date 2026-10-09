@@ -4,4 +4,5 @@
 
 pub mod ffi;
 pub mod gfx;
+pub mod shell;
 pub mod window;

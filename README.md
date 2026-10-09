@@ -4,19 +4,22 @@ A zero-dependency spatial workspace organizer for macOS, written in pure Rust.
 The plan follows Gall's Law: first a minimal, crash-free core, then layout
 engines, the 3D VHS/DVD spatial engine, multi-device sync, and MCP/AI.
 
-**Current milestone: Phase 1 — The Atomic Root.** It provides an editable text
-field centered in the window, with live typography controls, three themes,
-custom backgrounds, and a settings store. The settings store holds the app
-version, a hardware-anchored Secret_ID, and the system specs.
+**Current state:** a mouse-first spatial explorer for every storage on this
+Mac (Home, iCloud Drive, cloud-provider folders, external volumes). It has
+3D and 2.5D views, an offline search that can call RAG or LLM endpoints, set
+algebra over "spaces", and an agents harness (agents, sub-agents, rights,
+shared skills, territories, `harness.json`).
 
-![Phase 1](docs/frames/02_settings_general.png)
+| Globe | Carousel ⇄ 2.5D list | Sets (A ∩ B) |
+|---|---|---|
+| ![](docs/frames/10_globe.png) | ![](docs/frames/13_list_inspector.png) | ![](docs/frames/15_sets.png) |
 
 ## Run
 
 ```sh
 cargo run --release                 # open the window
 ./scripts/bundle.sh && open dist/Maxnager.app
-cargo test --release                # 42 unit tests + 6 Gauntlet tests
+cargo test --release                # 60 unit tests + 6 Gauntlet suites
 ```
 
 | Mode | Command |
@@ -30,18 +33,38 @@ Data lives in `~/Library/Application Support/Maxnager/`, or in
 `document.txt`. Snapshot and scripted runs only read from disk; they never
 write.
 
-## Controls (3-Click Utility Law)
+## Using it (mouse only)
 
-| Surface | Reach | Contents |
-|---|---|---|
-| Primary | 1 click | toolbar: A− A+, line spacing, typeface, background, theme, Settings, ? |
-| Secondary | 2 clicks | Settings › General (theme, 8 background swatches, size, spacing, HUD, reset) · System · Identity · Help |
-| Tertiary | 3 clicks | Settings › Identity › **Copy / Regenerate Secret_ID** |
+| Gesture | Effect |
+|---|---|
+| click | inspect a file or folder: metadata, Open / Reveal / Terminal / Copy path, → Space A/B, assign agents |
+| double-click | open a folder; open a file with its app |
+| drag | orbit Globe / Circles, spin the Carousel, scroll lists |
+| wheel | zoom Globe / Circles, turn the Carousel, scroll lists; ⌘-wheel resizes text |
+| ◀ ▲ · mouse back button · breadcrumbs | history back, parent folder, jump anywhere |
 
-Keyboard: ⌘= ⌘− size · ⌘] ⌘[ spacing · ⌘J typeface · ⌘B background · ⌘T theme ·
-⌘, settings · ⌘I perf HUD · ⌘S save · ⌘C/⌘V copy document / paste · ⌘0 reset ·
-⌥/⌘ + arrows for word/line/document navigation · ⌘-scroll to zoom. Dead keys and
-IMEs work because the view implements `NSTextInputClient`.
+**Views:** 🌐 Globe · ◎ Circles · 🎞 Carousel (⇣ unrolls into the 2.5D list,
+⟲ flips a case to its metadata back) · ☰ List · ▦ Grid · ∩ Sets · ✎ Notes.
+
+**Search** works offline. It accepts:
+- words;
+- `kind:video ext:mov size>1gb mod<7d -draft "phrase"`;
+- plain English, e.g. *uncompressed videos last week as grid*.
+
+⏎ runs a deep search: BM25 over file contents, plus your RAG endpoint if one
+is set. After that, ✨ Ask AI sends the top snippets to the configured
+provider: OpenAI-compatible, Anthropic, or a custom "Jev" endpoint. Set it
+up in Settings › AI; the key is stored in the macOS Keychain.
+
+**Agents** (🤖): agents and sub-agents with R / W / X / Admin rights. A child
+can never exceed its parent. Shared skills, a launch command, and a
+territory assigned from the inspector, which is inherited by the whole
+subtree. ▶ launches the agent in Terminal; this needs X. Harness ›
+Export writes `harness.json`.
+
+**Keyboard:** Settings › Shortcuts. The AZERTY preset is auto-detected from
+the macOS input source: ⌘& ⌘é ⌘" ⌘' ⌘( ⌘§ ⌘è for the views, ⌘: ⌘; for line
+spacing, ⌘à to reset. Every shortcut can be rebound.
 
 ## Layout
 
@@ -63,6 +86,5 @@ tests/gauntlet.rs      double-agent verification, automated
 docs/                  Phase 1 execution plan, Gauntlet record, frames
 ```
 
-See [docs/PHASE1_EXECUTION_PLAN.md](docs/PHASE1_EXECUTION_PLAN.md) for the
-plan, the agent verification dialogue, and the optimization and hypotheses
-report.
+Gauntlet records: [Phase 1](docs/PHASE1_EXECUTION_PLAN.md) ·
+[Phases 2–3](docs/PHASE2_3_GAUNTLET.md).

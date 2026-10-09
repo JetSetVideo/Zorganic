@@ -21,8 +21,13 @@ pub enum FontSlot {
     UiBold = 1,
     UiSmall = 2,
     Mono = 3,
-    Editor = 4,
+    Tiny = 4,
+    Title = 5,
+    Big = 6,
+    Editor = 7,
 }
+
+const UI_SLOTS: usize = 7;
 
 struct Font {
     ct: CFTypeRef,
@@ -118,6 +123,37 @@ impl Drop for TempLine {
     }
 }
 
+/// Premultiplied ARGB bitmap of one icon glyph.
+struct Sprite {
+    w: usize,
+    h: usize,
+    px: Vec<u32>,
+}
+
+impl Sprite {
+    unsafe fn render(glyph: &str, size: f32, cs: CFTypeRef) -> Sprite {
+        let dim = (size * 1.35).ceil() as usize;
+        let mut px = vec![0u32; dim * dim];
+        let ctx = CGBitmapContextCreate(px.as_mut_ptr() as *mut c_void, dim, dim, 8, dim * 4, cs, BITMAP_ARGB32);
+        if !ctx.is_null() {
+            let font = Font::ui(UI_FONT_SYSTEM, size);
+            let line = shape(&font, glyph);
+            let mut asc = 0.0;
+            let mut desc = 0.0;
+            CTLineGetTypographicBounds(line.ct, &mut asc, &mut desc, null_mut());
+            CGContextSetRGBFillColor(ctx, 0.55, 0.58, 0.64, 1.0);
+            CGContextSetTextMatrix(ctx, IDENTITY);
+            let x = (dim as f64 - line.width as f64) * 0.5;
+            let y = (dim as f64 - (asc + desc)) * 0.5 + desc;
+            CGContextSetTextPosition(ctx, x, y);
+            CTLineDraw(line.ct, ctx);
+            line.release();
+            CGContextRelease(ctx);
+        }
+        Sprite { w: dim, h: dim, px }
+    }
+}
+
 unsafe fn shape(font: &Font, text: &str) -> Line {
     let s = cfstring(text);
     if s.is_null() {
@@ -148,13 +184,14 @@ pub struct Gfx {
     data: Vec<u32>,
     ctx: CGContextRef,
     cs: CFTypeRef,
-    ui: [Font; 4],
+    ui: [Font; UI_SLOTS],
+    sprites: HashMap<(u64, u16), Sprite>,
     editor: Option<(String, f32, Font)>,
     labels: HashMap<(u64, u8), Line>,
     doc: Vec<Line>,
     doc_gen: u64,
     clip: [f32; 4],
-    clipped: bool,
+    clip_stack: Vec<[f32; 4]>,
 }
 
 impl Gfx {
@@ -171,21 +208,25 @@ impl Gfx {
             ui,
             editor: None,
             labels: HashMap::with_capacity(LABEL_CACHE_CAP),
+            sprites: HashMap::with_capacity(64),
             doc: Vec::with_capacity(256),
             doc_gen: u64::MAX,
             clip: [0.0; 4],
-            clipped: false,
+            clip_stack: Vec::with_capacity(8),
         };
         g.resize(w, h, scale);
         g
     }
 
-    unsafe fn ui_fonts(s: f32) -> [Font; 4] {
+    unsafe fn ui_fonts(s: f32) -> [Font; UI_SLOTS] {
         [
             Font::ui(UI_FONT_SYSTEM, 13.0 * s),
             Font::ui(UI_FONT_EMPHASIZED, 13.0 * s),
             Font::ui(UI_FONT_SYSTEM, 11.0 * s),
             Font::ui(UI_FONT_FIXED, 11.5 * s),
+            Font::ui(UI_FONT_SYSTEM, 9.5 * s),
+            Font::ui(UI_FONT_EMPHASIZED, 19.0 * s),
+            Font::ui(UI_FONT_EMPHASIZED, 15.0 * s),
         ]
     }
 
@@ -196,6 +237,7 @@ impl Gfx {
             self.ui = unsafe { Gfx::ui_fonts(scale) };
             self.editor = None;
             self.clear_labels();
+            self.sprites.clear();
             self.invalidate_doc();
         }
         if w == self.w && h == self.h && !self.ctx.is_null() {
@@ -334,21 +376,143 @@ impl Gfx {
         }
     }
 
-    /// Restrict fills *and* glyphs to a pixel rect until [`Gfx::clip_pop`].
+    /// Fill one row segment [xl, xr) with anti-aliased end pixels.
+    fn span_aa(&mut self, row: usize, xl: f32, xr: f32, c: Rgb, a256: u32) {
+        let lo = xl.max(self.clip[0]);
+        let hi = xr.min(self.clip[2]);
+        if hi <= lo {
+            return;
+        }
+        let base = row * self.w;
+        let (fl, fr) = (lo.floor() as usize, (hi.ceil() as usize).min(self.w));
+        let full = c.argb();
+        for col in fl..fr {
+            let cov = ((col as f32 + 1.0).min(hi) - (col as f32).max(lo)).clamp(0.0, 1.0);
+            let a = (cov * a256 as f32) as u32;
+            let p = &mut self.data[base + col];
+            if a >= 256 {
+                *p = full;
+            } else if a > 0 {
+                *p = Gfx::blend(*p, c, a);
+            }
+        }
+    }
+
+    /// Scanline fill of a convex polygon (pixels), AA on left/right edges.
+    pub fn fill_convex(&mut self, pts: &[(f32, f32)], c: Rgb, alpha: f32) {
+        if pts.len() < 3 {
+            return;
+        }
+        let a256 = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
+        let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);
+        for &(_, y) in pts {
+            ymin = ymin.min(y);
+            ymax = ymax.max(y);
+        }
+        let r0 = ymin.max(self.clip[1]).floor().max(0.0) as usize;
+        let r1 = (ymax.min(self.clip[3]).ceil() as usize).min(self.h);
+        for row in r0..r1 {
+            let yc = row as f32 + 0.5;
+            let (mut xl, mut xr) = (f32::MAX, f32::MIN);
+            for i in 0..pts.len() {
+                let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+                if (p.1 <= yc && q.1 > yc) || (q.1 <= yc && p.1 > yc) {
+                    let x = p.0 + (yc - p.1) * (q.0 - p.0) / (q.1 - p.1);
+                    xl = xl.min(x);
+                    xr = xr.max(x);
+                }
+            }
+            if xr > xl {
+                self.span_aa(row, xl, xr, c, a256);
+            }
+        }
+    }
+
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgb, alpha: f32) {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.01 {
+            return;
+        }
+        let (nx, ny) = (-dy / len * width * 0.5, dx / len * width * 0.5);
+        self.fill_convex(&[(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], c, alpha);
+    }
+
+    pub fn disc(&mut self, cx: f32, cy: f32, r: f32, c: Rgb, alpha: f32) {
+        self.fill_round_rect(cx - r, cy - r, 2.0 * r, 2.0 * r, r, c, alpha);
+    }
+
+    // ───────────────────────── icon sprites ─────────────────────────
+
+    /// Draw a glyph/emoji icon centred at (cx, cy) px. Rasterised once per
+    /// size bucket by CoreText, then blitted from the cache every frame.
+    pub fn icon(&mut self, glyph: &str, size_px: f32, cx: f32, cy: f32, alpha: f32) {
+        const BUCKETS: [u16; 12] = [12, 16, 20, 24, 30, 36, 44, 56, 72, 96, 128, 160];
+        let want = size_px.max(8.0);
+        let bucket = BUCKETS.iter().copied().find(|&b| b as f32 >= want).unwrap_or(160);
+        let key = (fnv1a(glyph), bucket);
+        if !self.sprites.contains_key(&key) {
+            if self.sprites.len() > 512 {
+                self.sprites.clear();
+            }
+            let sprite = unsafe { Sprite::render(glyph, bucket as f32, self.cs) };
+            self.sprites.insert(key, sprite);
+        }
+        let Some(sp) = self.sprites.get(&key) else { return };
+        let (sw, sh) = (sp.w, sp.h);
+        let x0 = (cx - sw as f32 * 0.5).round() as isize;
+        let y0 = (cy - sh as f32 * 0.5).round() as isize;
+        let ga = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
+        let [clx, cly, crx, cry] = self.clip.map(|v| v as isize);
+        for sy in 0..sh {
+            let y = y0 + sy as isize;
+            if y < cly || y >= cry {
+                continue;
+            }
+            for sx in 0..sw {
+                let x = x0 + sx as isize;
+                if x < clx || x >= crx {
+                    continue;
+                }
+                let s = sp.px[sy * sw + sx];
+                let sa = (s >> 24) * ga >> 8;
+                if sa == 0 {
+                    continue;
+                }
+                let d = &mut self.data[y as usize * self.w + x as usize];
+                let old = *d;
+                let inv = 255 - sa;
+                let ch = |sh: u32| {
+                    let sc = ((s >> sh) & 0xFF) * ga >> 8;
+                    ((sc + ((old >> sh) & 0xFF) * inv / 255).min(255)) << sh
+                };
+                *d = 0xFF00_0000 | ch(16) | ch(8) | ch(0);
+            }
+        }
+    }
+
+    /// Restrict fills *and* glyphs to a pixel rect (intersected with the
+    /// current clip) until the matching [`Gfx::clip_pop`]. Nests.
     pub fn clip_push(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        debug_assert!(!self.clipped, "single-level clip");
-        self.clipped = true;
-        self.clip = [x.max(0.0), y.max(0.0), (x + w).min(self.w as f32), (y + h).min(self.h as f32)];
+        self.clip_stack.push(self.clip);
+        let c = self.clip;
+        self.clip = [x.max(c[0]), y.max(c[1]), (x + w).min(c[2]), (y + h).min(c[3])];
+        if self.clip[2] < self.clip[0] {
+            self.clip[2] = self.clip[0];
+        }
+        if self.clip[3] < self.clip[1] {
+            self.clip[3] = self.clip[1];
+        }
+        let [x0, y0, x1, y1] = self.clip;
         unsafe {
             CGContextSaveGState(self.ctx);
-            CGContextClipToRect(self.ctx, NSRect::new(x as f64, (self.h as f32 - y - h) as f64, w as f64, h as f64));
+            CGContextClipToRect(self.ctx, NSRect::new(x0 as f64, (self.h as f32 - y1) as f64, (x1 - x0) as f64, (y1 - y0) as f64));
         }
     }
 
     pub fn clip_pop(&mut self) {
-        if self.clipped {
-            self.clipped = false;
-            self.clip = [0.0, 0.0, self.w as f32, self.h as f32];
+        if let Some(prev) = self.clip_stack.pop() {
+            self.clip = prev;
             unsafe { CGContextRestoreGState(self.ctx) };
         }
     }
@@ -384,6 +548,20 @@ impl Gfx {
         for (_, l) in self.labels.drain() {
             l.release();
         }
+    }
+
+    /// Draw a cached label clipped to `max_w` px with an ellipsis.
+    pub fn label_fit(&mut self, slot: FontSlot, text: &str, max_w: f32) -> Line {
+        let line = self.label(slot, text);
+        if line.width <= max_w || text.is_empty() {
+            return line;
+        }
+        let per_char = line.width / text.chars().count().max(1) as f32;
+        let keep = ((max_w / per_char).floor() as usize).saturating_sub(1).max(1);
+        let mut s = crate::stackstr::StackStr::<192>::new();
+        let _ = std::fmt::Write::write_str(&mut s, &text[..text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i)]);
+        let _ = std::fmt::Write::write_str(&mut s, "…");
+        self.label(slot, s.as_str())
     }
 
     /// Cached shaped label — for text that is stable across frames.
@@ -464,7 +642,9 @@ impl Gfx {
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        self.clip_pop();
+        while !self.clip_stack.is_empty() {
+            self.clip_pop();
+        }
         self.clear_labels();
         self.invalidate_doc();
         unsafe {

@@ -56,7 +56,9 @@ fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
 }
 
 const EV_LEFT_DOWN: u64 = 1;
+const EV_LEFT_UP: u64 = 2;
 const EV_MOUSE_MOVED: u64 = 5;
+const EV_OTHER_DOWN: u64 = 25;
 const EV_LEFT_DRAGGED: u64 = 6;
 const EV_KEY_DOWN: u64 = 10;
 const EV_SCROLL: u64 = 22;
@@ -109,25 +111,41 @@ impl Runtime {
         self.app.now = self.now();
         match ty {
             EV_KEY_DOWN => self.key_down(ev),
-            EV_LEFT_DOWN | EV_MOUSE_MOVED | EV_LEFT_DRAGGED => {
+            EV_LEFT_DOWN | EV_LEFT_UP | EV_MOUSE_MOVED | EV_LEFT_DRAGGED => {
                 let p = msg![NSPoint; ev, sel(c"locationInWindow")];
                 let (_, ch) = self.content_size();
                 let (x, y) = (p.x as f32, (ch - p.y) as f32);
-                if y >= 0.0 {
-                    let over_text = self.app.on_mouse_move(x, y);
-                    self.set_cursor(over_text);
-                    if ty == EV_LEFT_DOWN {
-                        render::click(&mut self.app, &mut self.gfx, x, y);
+                match ty {
+                    EV_LEFT_DOWN if y >= 0.0 => {
+                        let clicks = msg![isize; ev, sel(c"clickCount")].max(1) as u32;
+                        self.app.on_mouse_move(x, y);
+                        render::mouse_down(&mut self.app, &mut self.gfx, x, y, clicks);
                         self.drain_effects();
+                    }
+                    EV_LEFT_UP => {
+                        self.app.on_mouse_up(x, y);
+                        self.drain_effects();
+                    }
+                    EV_LEFT_DRAGGED => self.app.on_mouse_drag(x, y),
+                    _ => {
+                        let over_text = self.app.on_mouse_move(x, y);
+                        self.set_cursor(over_text);
                     }
                 }
                 Disposition::Forward
+            }
+            EV_OTHER_DOWN => {
+                // Button 3 = "back" on most mice.
+                if msg![isize; ev, sel(c"buttonNumber")] == 3 {
+                    self.app.on_mouse_back();
+                }
+                Disposition::Consumed
             }
             EV_SCROLL => {
                 let dx = msg![f64; ev, sel(c"scrollingDeltaX")] as f32;
                 let dy = msg![f64; ev, sel(c"scrollingDeltaY")] as f32;
                 let precise = is_yes(msg![BOOL; ev, sel(c"hasPreciseScrollingDeltas")]);
-                let k = if precise { 1.0 } else { 16.0 } * self.gfx.scale();
+                let k = if precise { 1.0 } else { 16.0 };
                 let m = mods(msg![u64; ev, sel(c"modifierFlags")]);
                 self.app.on_scroll(dx * k, dy * k, m);
                 Disposition::Consumed
@@ -149,7 +167,8 @@ impl Runtime {
         if m.cmd {
             let s = nsstring_str(msg![Id; ev, sel(c"charactersIgnoringModifiers")]);
             if let Some(c) = s.chars().next() {
-                self.app.on_shortcut(c, m);
+                let mut b = [0u8; 4];
+                self.app.on_shortcut(c.encode_utf8(&mut b), m);
                 self.drain_effects();
             }
             return Disposition::Consumed;
@@ -183,6 +202,16 @@ impl Runtime {
                     let pb = msg![Id; cls(c"NSPasteboard"), sel(c"generalPasteboard")];
                     let ns = msg![Id; pb, sel(c"stringForType:"), NSPasteboardTypeString => Id];
                     self.app.on_text(nsstring_str(ns));
+                }
+                Effect::Open(p) => super::shell::open(&p),
+                Effect::Reveal(p) => super::shell::reveal(&p),
+                Effect::Terminal(p) => super::shell::terminal(&p),
+                Effect::Launch(dir, cmd) => {
+                    if let Err(e) = super::shell::launch(&dir, &cmd) {
+                        self.app.toast(format!("Launch failed: {e}"));
+                    } else {
+                        self.app.toast(format!("Launched `{cmd}` in Terminal at {}", dir.display()));
+                    }
                 }
             }
         }
@@ -219,6 +248,10 @@ impl Runtime {
             let ops = std::mem::take(&mut self.opts.script);
             let mut clip = std::mem::take(&mut self.clipboard);
             render::frame(&mut self.app, &mut self.gfx);
+            if !ops.is_empty() {
+                self.app.wait_for_index(10.0);
+                render::frame(&mut self.app, &mut self.gfx);
+            }
             for op in &ops {
                 render::apply(&mut self.app, &mut self.gfx, op, &mut clip);
                 render::frame(&mut self.app, &mut self.gfx);
@@ -425,6 +458,17 @@ pub fn run(mut app: App, opts: GuiOptions) -> Result<(), String> {
         msg![(); ns_app, sel(c"finishLaunching")];
         msg![(); ns_app, sel(c"activateIgnoringOtherApps:"), YES => BOOL];
 
+        if app.cfg.keyboard_auto {
+            let ctx = msg![Id; view, sel(c"inputContext")];
+            if !ctx.is_null() {
+                let src = nsstring_str(msg![Id; ctx, sel(c"selectedKeyboardInputSource")]);
+                let layout = crate::shortcuts::Layout::detect(src);
+                if layout != app.cfg.shortcuts.layout {
+                    app.cfg.shortcuts = crate::shortcuts::Shortcuts::defaults(layout);
+                    app.toast(format!("Keyboard detected: {} — shortcuts adapted (Settings › Shortcuts)", layout.name()));
+                }
+            }
+        }
         let screen = msg![Id; window, sel(c"screen")];
         if !screen.is_null() {
             let f = msg_rect(screen, sel(c"frame"));

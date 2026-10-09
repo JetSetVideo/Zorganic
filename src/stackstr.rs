@@ -38,6 +38,12 @@ impl<const N: usize> fmt::Write for StackStr<N> {
     }
 }
 
+impl<const N: usize> fmt::Display for StackStr<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// `format!` without the heap: `stackstr::fmt::<64>(format_args!(...))`.
 pub fn fmt<const N: usize>(args: fmt::Arguments) -> StackStr<N> {
     let mut s = StackStr::<N>::new();

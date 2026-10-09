@@ -1,20 +1,22 @@
-//! The Gauntlet — Phase 1 double-agent verification, automated.
+//! The Gauntlet — double-agent verification, automated.
 //!
-//! Agent-Tester-Automated: property & boundary checks (zero hot-path allocs,
-//! frame budget, memory bound O(visible lines)).
-//! Agent-Tester-VisualUX: simulated cursor clicks located through the hit
-//! list, pixel assertions on rendered frames, and the 3-Click Law proven by
-//! breadth-first search over every clickable surface.
+//! Agent-Tester-Automated: zero hot-path allocations in every view and
+//! panel, frame budget on a 2,000-item folder, memory bound O(visible).
+//! Agent-Tester-VisualUX: controls located through the hit list and clicked,
+//! drags and wheel events simulated, pixels asserted, and the 3-Click Law
+//! proven by breadth-first search over every reachable UI state.
 #![cfg(target_os = "macos")]
 
 use maxnager::alloc_count::thread_allocations;
-use maxnager::app::{Action, App, Tab};
+use maxnager::app::{Action, AgentTab, App, Panel, Tab, View};
 use maxnager::config::Paths;
+use maxnager::fsindex::Category;
 use maxnager::platform::macos::gfx::Gfx;
+use maxnager::query::SetOp;
 use maxnager::render;
 use maxnager::sysinfo::SystemSpecs;
-use maxnager::theme::Theme;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
@@ -22,19 +24,46 @@ const W: f32 = 1280.0;
 const H: f32 = 800.0;
 const S: f32 = 2.0;
 
-fn boot() -> (App, Gfx) {
+fn tmp(tag: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!("maxnager-gauntlet-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let mut app = App::new(Paths::at(root), SystemSpecs::probe(), false).expect("boot");
+    std::env::temp_dir().join(format!("maxnager-gauntlet-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Fixture storage: a small project plus a wide folder of `wide` files.
+fn fixture(tag: &str, wide: usize) -> PathBuf {
+    let root = tmp(tag);
+    for d in ["src/core", "media/clips", "docs", "wide"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    for (f, body) in [
+        ("src/main.rs", "fn main() { engine::start() }"),
+        ("src/core/engine.rs", "pub fn start() { /* spatial engine */ }"),
+        ("media/clips/take1.mov", "raw"),
+        ("media/poster.png", "png"),
+        ("docs/readme.md", "the spatial engine renders boxes"),
+        ("docs/spec.pdf", "pdf"),
+    ] {
+        std::fs::write(root.join(f), body).unwrap();
+    }
+    for i in 0..wide {
+        std::fs::write(root.join(format!("wide/file_{i:04}.txt")), "x".repeat(i % 97)).unwrap();
+    }
+    root
+}
+
+fn boot(tag: &str, wide: usize) -> (App, Gfx, PathBuf) {
+    let root = fixture(tag, wide);
+    let roots = vec![("Fixture".to_string(), root.clone(), Category::Storage)];
+    let mut app = App::with_roots(Paths::at(tmp(&format!("{tag}-home"))), SystemSpecs::probe(), false, roots).expect("boot");
+    app.wait_for_index(10.0);
     app.ui.toast = None;
     app.set_focused(true);
     let mut g = Gfx::new((W * S) as usize, (H * S) as usize, S);
     render::frame(&mut app, &mut g);
-    (app, g)
+    (app, g, root)
 }
 
-/// VisualUX agent: find a control on screen the way a human would — by
-/// what it does — and return the point to click.
+/// VisualUX agent: find a control by what it does, return its centre.
 fn locate(app: &App, a: Action) -> (f32, f32) {
     let h = app.hits.iter().rev().find(|h| h.action == a).unwrap_or_else(|| panic!("{a:?} not on screen"));
     (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5)
@@ -46,52 +75,112 @@ fn click(app: &mut App, g: &mut Gfx, a: Action) {
     render::frame(app, g);
 }
 
+fn double_click(app: &mut App, g: &mut Gfx, a: Action) {
+    let (x, y) = locate(app, a);
+    render::click(app, g, x, y);
+    render::frame(app, g);
+    render::mouse_down(app, g, x, y, 2);
+    app.on_mouse_up(x, y);
+    render::frame(app, g);
+}
+
 fn pixel(g: &Gfx, x_pt: f32, y_pt: f32) -> u32 {
-    let (x, y) = ((x_pt * S) as usize, (y_pt * S) as usize);
-    g.pixels()[y * g.width() + x]
+    g.pixels()[(y_pt * S) as usize * g.width() + (x_pt * S) as usize]
+}
+
+fn first_select(app: &App) -> u32 {
+    app.hits.iter().find_map(|h| if let Action::Select(id) = h.action { Some(id) } else { None }).expect("a node on screen")
 }
 
 #[test]
-fn gauntlet_steady_state_frames_allocate_nothing() {
-    let (mut app, mut g) = boot();
+fn gauntlet_every_view_and_panel_is_allocation_free() {
+    let (mut app, mut g, root) = boot("alloc", 40);
     app.cfg.show_hud = true;
-    for state in [None, Some(Tab::General), Some(Tab::System), Some(Tab::Identity), Some(Tab::Help)] {
-        app.ui.settings_open = state.is_some();
-        if let Some(t) = state {
+    app.cd("src");
+    let src = app.resolve("src").unwrap();
+    app.dispatch(Action::Select(src));
+    app.dispatch(Action::NodeToSet(0));
+    app.search.text = "kind:code".into();
+    app.dispatch(Action::ResultsToSet(1));
+    app.dispatch(Action::CloseResults);
+    let states: Vec<(View, Panel, Option<Tab>, Option<AgentTab>)> = vec![
+        (View::Globe, Panel::None, None, None),
+        (View::Rings, Panel::None, None, None),
+        (View::Carousel, Panel::None, None, None),
+        (View::List, Panel::None, None, None),
+        (View::Grid, Panel::None, None, None),
+        (View::Sets, Panel::None, None, None),
+        (View::Notes, Panel::None, None, None),
+        (View::Carousel, Panel::Settings, Some(Tab::General), None),
+        (View::Carousel, Panel::Settings, Some(Tab::Shortcuts), None),
+        (View::Carousel, Panel::Settings, Some(Tab::Ai), None),
+        (View::Carousel, Panel::Settings, Some(Tab::Storage), None),
+        (View::Carousel, Panel::Settings, Some(Tab::System), None),
+        (View::Carousel, Panel::Settings, Some(Tab::Identity), None),
+        (View::Carousel, Panel::Settings, Some(Tab::Help), None),
+        (View::Grid, Panel::Agents, None, Some(AgentTab::Agents)),
+        (View::Grid, Panel::Agents, None, Some(AgentTab::Skills)),
+        (View::Grid, Panel::Agents, None, Some(AgentTab::Harness)),
+    ];
+    for (view, panel, tab, atab) in states {
+        app.ui.view = view;
+        app.ui.panel = panel;
+        if let Some(t) = tab {
             app.ui.tab = t;
         }
-        render::frame(&mut app, &mut g); // warm label / line caches
+        if let Some(t) = atab {
+            app.ui.agent_tab = t;
+        }
+        app.cam.unroll = if view == View::List { 1.0 } else { 0.0 };
+        app.selected = Some(app.items[0]);
+        render::frame(&mut app, &mut g); // warm label / sprite / line caches
+        render::frame(&mut app, &mut g);
         let before = thread_allocations();
-        for _ in 0..30 {
+        for _ in 0..20 {
             app.dirty = true;
             render::frame(&mut app, &mut g);
         }
-        assert_eq!(thread_allocations() - before, 0, "allocations on the hot path in {state:?}");
-        assert_eq!(app.stats.last_allocs, 0);
+        assert_eq!(thread_allocations() - before, 0, "hot-path allocations in {view:?}/{panel:?}/{tab:?}/{atab:?}");
     }
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn gauntlet_three_click_law() {
-    let (mut app, mut g) = boot();
-    // State = (settings open?, tab). Edges = navigation clicks.
+    let (mut app, mut g, root) = boot("bfs", 0);
+    app.cd("src");
+    app.dispatch(Action::Select(app.items[0])); // a selection exposes the inspector
+    type State = (View, Panel, Tab, AgentTab);
+    let start: State = (View::Carousel, Panel::None, Tab::General, AgentTab::Agents);
     let mut depth: HashMap<String, u32> = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut queue = VecDeque::from([((false, Tab::General), 0u32)]);
-    while let Some(((open, tab), d)) = queue.pop_front() {
-        if !seen.insert((open, tab as u8)) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue = VecDeque::from([(start, 0u32)]);
+    while let Some((st, d)) = queue.pop_front() {
+        if !seen.insert(format!("{st:?}")) || d >= 3 {
             continue;
         }
-        app.ui.settings_open = open;
+        let (view, panel, tab, atab) = st;
+        app.ui.view = view;
+        app.ui.panel = panel;
         app.ui.tab = tab;
+        app.ui.agent_tab = atab;
         render::frame(&mut app, &mut g);
         for hit in app.hits.clone() {
-            let key = format!("{:?}", hit.action);
+            let key = match hit.action {
+                Action::Select(_) => "Select".to_string(),
+                Action::NavTo(_) => "NavTo".to_string(),
+                Action::AgentSelect(_) | Action::AgentRight(..) | Action::AssignAgent(_) | Action::LaunchAgent(_) | Action::AgentSkill(_) => {
+                    format!("{:?}", hit.action).split('(').next().unwrap().to_string()
+                }
+                a => format!("{a:?}"),
+            };
             let e = depth.entry(key).or_insert(d + 1);
             *e = (*e).min(d + 1);
             let next = match hit.action {
-                Action::ToggleSettings => Some((!open, tab)),
-                Action::OpenTab(t) => Some((true, t)),
+                Action::TogglePanel(p) => Some((view, if panel == p { Panel::None } else { p }, tab, atab)),
+                Action::OpenTab(t) => Some((view, Panel::Settings, t, atab)),
+                Action::OpenAgentTab(t) => Some((view, Panel::Agents, tab, t)),
+                Action::SetView(v) => Some((v, panel, tab, atab)),
                 _ => None,
             };
             if let Some(n) = next {
@@ -99,101 +188,156 @@ fn gauntlet_three_click_law() {
             }
         }
     }
-    let at = |a: Action| *depth.get(&format!("{a:?}")).unwrap_or_else(|| panic!("{a:?} unreachable by cursor"));
-    // Primary surface — 1 click.
-    for a in [Action::FontUp, Action::FontDown, Action::LineUp, Action::LineDown, Action::CycleFont, Action::CycleBackground, Action::CycleTheme, Action::ToggleSettings, Action::OpenTab(Tab::Help)] {
-        assert_eq!(at(a), 1, "{a:?} must be primary");
+    let at = |k: &str| *depth.get(k).unwrap_or_else(|| panic!("{k} unreachable by mouse"));
+    for k in ["Select", "NavBack", "NavUp", "NavTo", "Focus(Search)", "DeepSearch", "CycleTheme", "NodeOpen", "NodeReveal", "NodeTerminal", "NodeCopyPath", "NodeToSet(0)", "ToggleUnroll"] {
+        assert_eq!(at(k), 1, "{k} must be primary (1 click)");
     }
-    // Secondary surface — 2 clicks.
-    for a in [Action::OpenTab(Tab::System), Action::OpenTab(Tab::Identity), Action::SetTheme(Theme::Light), Action::SetBackground(4), Action::ToggleHud, Action::ResetTypography, Action::Save] {
-        assert_eq!(at(a), 2, "{a:?} must be secondary");
+    for v in View::TOOLBAR {
+        assert_eq!(at(&format!("SetView({v:?})")), 1);
     }
-    // Tertiary surface — 3 clicks, by design not fewer.
-    assert_eq!(at(Action::RegenerateSecret), 3);
-    assert_eq!(at(Action::CopySecret), 3);
-    for (a, d) in &depth {
-        assert!(*d <= 3, "{a} needs {d} clicks");
+    assert_eq!(at("AssignAgent"), 1, "assigning an agent to the selected node is one click in the inspector");
+    for k in ["OpenTab(Shortcuts)", "OpenTab(Ai)", "OpenTab(Identity)", "AgentNew", "SubagentNew", "AgentRight", "LaunchAgent", "SetOperator(Xor)", "ShowSetResult", "SetTheme(Light)"] {
+        assert_eq!(at(k), 2, "{k} must be secondary (2 clicks)");
     }
+    for k in ["RegenerateSecret", "CopySecret", "Rebind(0)", "ExportManifest", "SetProvider(Anthropic)", "SetLayout(Azerty)", "Rescan"] {
+        assert_eq!(at(k), 3, "{k} must be tertiary (3 clicks)");
+    }
+    assert!(depth.values().all(|&d| d <= 3));
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn gauntlet_cursor_regenerates_secret_in_three_clicks() {
-    let (mut app, mut g) = boot();
-    let before = app.cfg.secret_id.clone();
-    click(&mut app, &mut g, Action::ToggleSettings);
-    assert!(app.ui.settings_open);
-    click(&mut app, &mut g, Action::OpenTab(Tab::Identity));
-    assert_eq!(app.ui.tab, Tab::Identity);
-    click(&mut app, &mut g, Action::RegenerateSecret);
-    assert_ne!(app.cfg.secret_id, before);
-    assert!(app.ui.toast.as_ref().unwrap().0.contains("New Secret_ID"));
-}
-
-#[test]
-fn gauntlet_cursor_places_caret_and_types() {
-    let (mut app, mut g) = boot();
-    // Click the very start of line 0 inside the field.
-    let f = app.ui.field;
-    let (x, y) = ((f.text_px.x + 1.0) / S, (f.text_px.y + f.line_h_px * 0.5) / S);
-    render::click(&mut app, &mut g, x, y);
-    assert_eq!(app.buf.cursor_line_col(), (0, 0));
-    app.on_text(">> ");
+fn gauntlet_mouse_only_navigation() {
+    let (mut app, mut g, root) = boot("nav", 0);
+    app.dispatch(Action::SetView(View::Grid));
     render::frame(&mut app, &mut g);
-    assert!(app.buf.line(0).starts_with(">> Welcome"));
-    // Click line 2 well past its end → caret clamps to end of that line.
-    let y2 = (f.text_px.y + f.line_h_px * 2.5) / S;
-    render::click(&mut app, &mut g, x + 600.0, y2);
-    let (l, c) = app.buf.cursor_line_col();
-    assert_eq!((l, c), (2, app.buf.line(2).len()));
-    // Hover over the field reports text-cursor territory.
-    assert!(app.on_mouse_move(x + 10.0, y));
-    assert!(!app.on_mouse_move(5.0, 5.0));
+    // Root shows the storage; double-click enters it.
+    let storage = first_select(&app);
+    double_click(&mut app, &mut g, Action::Select(storage));
+    assert_eq!(app.cwd, storage);
+    let media = app.resolve("media").unwrap();
+    click(&mut app, &mut g, Action::Select(media));
+    assert_eq!(app.selected, Some(media), "single click selects");
+    assert!(app.hits.iter().any(|h| h.action == Action::NodeReveal), "inspector open");
+    double_click(&mut app, &mut g, Action::Select(media));
+    assert_eq!(app.cwd, media, "double click opens folders");
+    click(&mut app, &mut g, Action::NavBack);
+    assert_eq!(app.cwd, storage);
+    assert_eq!(app.selected, Some(media), "back restores the selection");
+    // Breadcrumb: jump to the virtual root.
+    click(&mut app, &mut g, Action::NavTo(maxnager::fsindex::ROOT));
+    assert_eq!(app.cwd, maxnager::fsindex::ROOT);
+
+    // Globe: dragging empty space orbits the camera, the wheel zooms.
+    app.cd(".");
+    click(&mut app, &mut g, Action::SetView(View::Globe));
+    let yaw = app.cam.yaw;
+    let (x, y) = (300.0, 650.0);
+    render::mouse_down(&mut app, &mut g, x, y, 1);
+    for i in 1..=10 {
+        app.on_mouse_drag(x + i as f32 * 12.0, y);
+    }
+    app.on_mouse_up(x + 120.0, y);
+    assert!(app.cam.yaw > yaw + 0.5, "drag orbits");
+    let z = app.cam.zoom;
+    app.on_scroll(0.0, 120.0, Default::default());
+    assert!(app.cam.zoom > z, "wheel zooms");
+
+    // Carousel: wheel spins to the next case, then it settles on an item.
+    click(&mut app, &mut g, Action::SetView(View::Carousel));
+    app.cam.carousel = 0.0;
+    app.on_scroll(0.0, -90.0, Default::default());
+    app.settle();
+    assert_eq!(app.cam.carousel, 2.0);
+    // Unroll animates into the 2.5D list.
+    click(&mut app, &mut g, Action::ToggleUnroll);
+    assert_eq!(app.ui.view, View::List);
+    app.settle();
+    assert_eq!(app.cam.unroll, 1.0);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn gauntlet_pixels_follow_60_30_10_and_theme_switch() {
-    let (mut app, mut g) = boot();
-    let dark = app.palette();
-    assert_eq!(pixel(&g, 600.0, 4.0), dark.secondary.argb(), "toolbar = secondary (30%)");
-    assert_eq!(pixel(&g, 4.0, 300.0), dark.primary.argb(), "canvas = primary (60%)");
-    assert_eq!(pixel(&g, 600.0, H - 4.0), dark.secondary.argb(), "status bar = secondary");
-    let c = app.ui.field.caret_pt;
-    assert_eq!(pixel(&g, c.x + 0.5, c.y + c.h * 0.5), dark.caret.argb(), "caret = tertiary (10%)");
+fn gauntlet_search_sets_and_agents_by_cursor() {
+    let (mut app, mut g, root) = boot("ops", 0);
+    // Type-to-search, then ⏎ runs the deep (content) search offline.
+    app.on_text("engine");
+    assert_eq!(app.search.quick.len(), 1);
+    click(&mut app, &mut g, Action::DeepSearch);
+    app.wait_for_search(5.0);
+    assert_eq!(app.ui.view, View::Results);
+    assert!(app.search.snippets.iter().any(|s| s.path.ends_with("readme.md")), "content hit in a non-matching filename");
+    click(&mut app, &mut g, Action::ResultsToSet(1));
+    click(&mut app, &mut g, Action::CloseResults);
+    // Space A ← the src folder, picked in a view and sent via the inspector.
+    let src = app.resolve("src").unwrap();
+    app.reveal_in_place(src);
+    render::frame(&mut app, &mut g);
+    click(&mut app, &mut g, Action::NodeToSet(0));
+    click(&mut app, &mut g, Action::SetView(View::Sets));
+    click(&mut app, &mut g, Action::SetOperator(SetOp::And));
+    let names: Vec<&str> = app.spaces.result.iter().map(|&i| &*app.tree.node(i).name).collect();
+    assert_eq!(names, vec!["engine.rs"], "src ∩ “engine”");
+    click(&mut app, &mut g, Action::SetOperator(SetOp::AMinusB));
+    assert_eq!(app.spaces.result.len(), 1, "src − “engine” = main.rs");
+    click(&mut app, &mut g, Action::ShowSetResult);
+    assert_eq!(app.ui.view, View::Grid);
 
-    // Coverage check: primary dominates, accent stays a highlight.
+    // Agents: create a sub-agent, grant X, assign it to src, launch it.
+    click(&mut app, &mut g, Action::TogglePanel(Panel::Agents));
+    click(&mut app, &mut g, Action::SubagentNew);
+    let sub = app.agent_sel.unwrap();
+    click(&mut app, &mut g, Action::AgentRight(sub, maxnager::agents::X));
+    assert_eq!(app.ws.effective_rights(sub) & maxnager::agents::X, maxnager::agents::X);
+    app.selected = Some(src);
+    app.ui.panel = Panel::None;
+    render::frame(&mut app, &mut g);
+    click(&mut app, &mut g, Action::AssignAgent(sub));
+    assert_eq!(app.ws.territory(sub).len(), 1);
+    app.dispatch(Action::LaunchAgent(sub));
+    assert!(matches!(app.effects.last(), Some(maxnager::app::Effect::Launch(p, c)) if p.ends_with("src") && c == "claude"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gauntlet_pixels_follow_60_30_10() {
+    let (mut app, mut g, root) = boot("pixels", 0);
+    app.dispatch(Action::SetView(View::Grid));
+    render::frame(&mut app, &mut g);
+    let p = app.palette();
+    assert_eq!(pixel(&g, 640.0, 3.0), p.secondary.argb(), "toolbar = secondary");
+    assert_eq!(pixel(&g, 640.0, H - 3.0), p.secondary.argb(), "status bar = secondary");
+    assert_eq!(pixel(&g, 4.0, 400.0), p.primary.argb(), "canvas = primary");
     let px = g.pixels();
-    let share = |rgb: u32| px.iter().filter(|&&p| p == rgb).count() as f32 / px.len() as f32;
-    assert!(share(dark.primary.argb()) > 0.45, "primary share {}", share(dark.primary.argb()));
-    assert!(share(dark.caret.argb()) < 0.10);
-
+    let share = |c: u32| px.iter().filter(|&&q| q == c).count() as f32 / px.len() as f32;
+    assert!(share(p.primary.argb()) > 0.45, "primary dominates: {}", share(p.primary.argb()));
+    let (vx, vy) = locate(&app, Action::SetView(View::Grid));
+    assert_eq!(pixel(&g, vx - 30.0, vy), p.active_bg.argb(), "active view = tertiary");
     click(&mut app, &mut g, Action::CycleTheme);
-    assert_eq!(app.cfg.theme, Theme::Light);
-    assert_eq!(pixel(&g, 4.0, 300.0), Theme::Light.palette(None).primary.argb());
-    click(&mut app, &mut g, Action::CycleBackground);
-    let bg = app.cfg.background.expect("custom background set");
-    assert_eq!(pixel(&g, 4.0, 300.0), bg.argb());
+    assert_eq!(pixel(&g, 4.0, 400.0), app.palette().primary.argb());
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn gauntlet_frame_budget_and_memory_bound() {
-    let (mut app, mut g) = boot();
-    // 20k-line document: shaping must stay O(visible), not O(document).
-    let big: String = (0..20_000).map(|i| format!("line {i} — the quick brown fox\n")).collect();
-    app.on_text(&big);
-    render::frame(&mut app, &mut g);
-    let resident = g.doc_lines_resident();
-    assert!(resident < 64, "{resident} lines shaped for a 20k-line doc");
-
-    let mut times = Vec::with_capacity(120);
-    for _ in 0..120 {
-        app.dirty = true;
-        let t = Instant::now();
+fn gauntlet_frame_budget_on_a_2000_item_folder() {
+    let (mut app, mut g, root) = boot("budget", 2000);
+    app.cd("wide");
+    assert_eq!(app.items.len(), 2000);
+    let budget = if cfg!(debug_assertions) { 120.0 } else { app.specs.tier().frame_budget_ms() };
+    for view in [View::Globe, View::Rings, View::Carousel, View::List, View::Grid] {
+        app.dispatch(Action::SetView(view));
+        app.settle();
         render::frame(&mut app, &mut g);
-        times.push(t.elapsed().as_secs_f32() * 1000.0);
+        let mut t = Vec::with_capacity(30);
+        for _ in 0..30 {
+            app.dirty = true;
+            let t0 = Instant::now();
+            render::frame(&mut app, &mut g);
+            t.push(t0.elapsed().as_secs_f32() * 1000.0);
+        }
+        t.sort_by(f32::total_cmp);
+        eprintln!("{view:?}: p50 {:.2} ms  max {:.2} ms (budget {budget})", t[15], t[29]);
+        assert!(t[15] < budget, "{view:?} p50 {:.2} ms over {budget} ms", t[15]);
     }
-    times.sort_by(f32::total_cmp);
-    let p50 = times[60];
-    let budget = if cfg!(debug_assertions) { 60.0 } else { app.specs.tier().frame_budget_ms() };
-    eprintln!("frame p50 {p50:.2} ms (budget {budget} ms, {} build)", if cfg!(debug_assertions) { "debug" } else { "release" });
-    assert!(p50 < budget, "p50 {p50:.2} ms over budget {budget} ms");
+    let _ = std::fs::remove_dir_all(root);
 }

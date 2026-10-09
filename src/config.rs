@@ -2,7 +2,10 @@
 //! written atomically (tmp + rename) with 0600 permissions because it holds
 //! the instance secret.
 
+use crate::ai::AiConfig;
+use crate::app::View;
 use crate::identity::{self, HardwareAnchor};
+use crate::shortcuts::{Layout, Shortcuts};
 use crate::json::{self, Json};
 use crate::theme::{Rgb, Theme};
 use std::io::{self, Write as _};
@@ -27,12 +30,20 @@ pub struct Paths {
     pub root: PathBuf,
     pub config: PathBuf,
     pub document: PathBuf,
+    pub workspace: PathBuf,
+    pub harness: PathBuf,
 }
 
 impl Paths {
     pub fn at(root: impl Into<PathBuf>) -> Paths {
         let root = root.into();
-        Paths { config: root.join("config.json"), document: root.join("document.txt"), root }
+        Paths {
+            config: root.join("config.json"),
+            document: root.join("document.txt"),
+            workspace: root.join("workspace.json"),
+            harness: root.join("harness.json"),
+            root,
+        }
     }
 
     /// `$MAXNAGER_HOME`, else `~/Library/Application Support/Maxnager`.
@@ -73,6 +84,12 @@ pub struct AppConfig {
     pub window_w: u32,
     pub window_h: u32,
     pub show_hud: bool,
+    pub shortcuts: Shortcuts,
+    /// Re-pick the shortcut preset from the active keyboard layout at launch.
+    pub keyboard_auto: bool,
+    pub ai: AiConfig,
+    pub view: View,
+    pub show_hidden: bool,
 }
 
 impl AppConfig {
@@ -97,6 +114,11 @@ impl AppConfig {
             window_w: 1180,
             window_h: 760,
             show_hud: false,
+            shortcuts: Shortcuts::defaults(Layout::Qwerty),
+            keyboard_auto: true,
+            ai: AiConfig::default(),
+            view: View::Carousel,
+            show_hidden: false,
         };
         c.regenerate_secret(anchor)?;
         Ok(c)
@@ -160,6 +182,15 @@ impl AppConfig {
                     ("show_hud", Json::Bool(self.show_hud)),
                 ]),
             ),
+            (
+                "explorer",
+                Json::obj(vec![("view", Json::str(self.view.id())), ("show_hidden", Json::Bool(self.show_hidden))]),
+            ),
+            (
+                "keyboard",
+                Json::obj(vec![("auto_detect", Json::Bool(self.keyboard_auto)), ("shortcuts", self.shortcuts.to_json())]),
+            ),
+            ("ai", self.ai.to_json()),
         ])
     }
 
@@ -192,6 +223,15 @@ impl AppConfig {
             window_w: n(d, "window_w", 1180.0) as u32,
             window_h: n(d, "window_h", 760.0) as u32,
             show_hud: d.get("show_hud").and_then(Json::as_bool).unwrap_or(false),
+            shortcuts: j
+                .get("keyboard")
+                .and_then(|k| k.get("shortcuts"))
+                .and_then(Shortcuts::from_json)
+                .unwrap_or_else(|| Shortcuts::defaults(Layout::Qwerty)),
+            keyboard_auto: j.get("keyboard").and_then(|k| k.get("auto_detect")).and_then(Json::as_bool).unwrap_or(true),
+            ai: j.get("ai").map(AiConfig::from_json).unwrap_or_default(),
+            view: j.get("explorer").and_then(|e| e.get("view")).and_then(Json::as_str).and_then(View::parse).unwrap_or(View::Carousel),
+            show_hidden: j.get("explorer").and_then(|e| e.get("show_hidden")).and_then(Json::as_bool).unwrap_or(false),
         };
         c.sanitize();
         Ok(c)
@@ -281,19 +321,29 @@ pub fn unix_now() -> u64 {
 }
 
 /// `YYYY-MM-DD HH:MM UTC` without a date library (Hinnant's civil_from_days).
+/// Implements Display, so it formats straight into stack buffers.
+pub struct Utc(pub u64);
+
+impl std::fmt::Display for Utc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let unix = self.0;
+        let days = (unix / 86_400) as i64;
+        let secs = unix % 86_400;
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+        write!(f, "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, (secs / 60) % 60)
+    }
+}
+
 pub fn format_utc(unix: u64) -> String {
-    let days = (unix / 86_400) as i64;
-    let secs = unix % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, (secs / 60) % 60)
+    Utc(unix).to_string()
 }
 
 #[cfg(test)]
@@ -321,6 +371,9 @@ pub(crate) mod tests {
         let mut c = AppConfig::fresh(&anchor()).unwrap();
         c.background = Some(Rgb::hex(0x0B1020));
         c.theme = Theme::Mono;
+        c.view = View::Globe;
+        c.shortcuts = Shortcuts::defaults(Layout::Azerty);
+        c.ai.set_provider(crate::ai::Provider::Anthropic);
         c.font_size = 31.0;
         c.line_spacing = 1.75;
         let back = AppConfig::from_json(&json::parse(&c.to_json().to_pretty()).unwrap()).unwrap();

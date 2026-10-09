@@ -18,12 +18,13 @@ USAGE:
   maxnager --gui-snapshot OUT.png   same, but through the real window + event loop
 
 OPTIONS:
-  --script \"OPS\"      simulated input, e.g. \"type:Hi\\n;cmd:=;click:600,24;act:OpenTab=Identity\"
+  --script \"OPS\"      simulated input: type: key: cmd: click: dclick: drag: scroll: wait: act:
   --size WxH          snapshot size in points        (default 1280x800)
   --scale N           backing scale for --snapshot   (default 2)
   --theme NAME        dark | light | mono (session only)
   --bench N           steady-state frames to time    (default 240)
   --exit-after-ms N   GUI: quit after N ms
+  --root DIR          index only DIR as a storage (default: Home, iCloud, cloud drives, volumes)
   --home DIR          data directory (else $MAXNAGER_HOME or ~/Library/Application Support/Maxnager)
   --version | --help";
 
@@ -45,6 +46,7 @@ fn real_main() -> Result<(), String> {
     let mut bench = 240u32;
     let mut exit_after: Option<u64> = None;
     let mut home: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
         let mut val = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
@@ -77,6 +79,7 @@ fn real_main() -> Result<(), String> {
             "--bench" => bench = val("--bench")?.parse().map_err(|_| "bad --bench")?,
             "--exit-after-ms" => exit_after = Some(val("--exit-after-ms")?.parse().map_err(|_| "bad --exit-after-ms")?),
             "--home" => home = Some(val("--home")?.into()),
+            "--root" => root = Some(val("--root")?.into()),
             // Finder passes -psn_* to bundled apps on older macOS.
             s if s.starts_with("-psn_") => {}
             other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
@@ -91,7 +94,15 @@ fn real_main() -> Result<(), String> {
     let specs = SystemSpecs::probe();
     // Only the interactive window writes to disk; automation is read-only.
     let persist = mode == "gui" && out.is_none() && ops.is_empty();
-    let mut app = App::new(paths, specs, persist).map_err(|e| format!("startup: {e}"))?;
+    let mut app = match root {
+        Some(r) => {
+            let r = r.canonicalize().map_err(|e| format!("--root {}: {e}", r.display()))?;
+            let name = r.file_name().map_or_else(|| "Root".to_string(), |n| n.to_string_lossy().into_owned());
+            App::with_roots(paths, specs, persist, vec![(name, r, maxnager::fsindex::Category::Storage)])
+        }
+        None => App::new(paths, specs, persist),
+    }
+    .map_err(|e| format!("startup: {e}"))?;
     if let Some(t) = theme {
         app.cfg.theme = t;
     }
