@@ -19,7 +19,7 @@ shared skills, territories, `harness.json`).
 ```sh
 cargo run --release                 # open the window
 ./scripts/bundle.sh && open dist/Maxnager.app
-cargo test --release                # 67 unit tests + 7 Gauntlet suites
+cargo test --release                # 73 unit tests + 8 Gauntlet suites
 ```
 
 | Mode | Command |
@@ -42,6 +42,8 @@ write.
 | drag | orbit Globe / Circles, spin the Carousel, scroll lists |
 | wheel | zoom Globe / Circles, turn the Carousel, scroll lists; ⌘-wheel resizes text |
 | ◀ ▲ · mouse back button · breadcrumbs | history back, parent folder, jump anywhere |
+
+**Globe:** each node is a repartition disk (its biggest children as arcs), with a cone from the centre whose width is its share of the centre folder. **Orders:** give agents instructions with a frequency and period (chips or plain language such as "every 15 min during work hours for 2 weeks"). They fire from the clock, can time-box the agent's timer, and launch or ask AI only within the agent's rights ([docs](docs/PHASE3_6_ORDERS_AND_DISKS.md)).
 
 **Globe and Circles show storage shares.** Box size or arc angle is the item's share of the folder, clamped so tiny items stay visible, and labels show the true %. Click a folder and it flies to the centre and opens; click the centre to go back up.
 
@@ -81,6 +83,7 @@ src/
   agents.rs            agents / sub-agents / rights / shared skills / territories / manifest
   ai.rs                BM25 retrieval, RAG + LLM providers via system curl, Keychain
   clock.rs             local time via localtime_r, durations
+  orders.rs            agent orders: frequency, period, plain-language schedules
   shortcuts.rs         rebindable ⌘-shortcuts, AZERTY preset + detection
   scene.rs             software 3D/2.5D scenes: globe, circles, carousel⇄list, grid, Venn, results
   editor.rs            TextBuffer for Notes: UTF-8 + line index, cursor on char boundaries
@@ -98,4 +101,4 @@ docs/                  Phase 1 execution plan, Gauntlet record, frames
 ```
 
 Gauntlet records: [Phase 1](docs/PHASE1_EXECUTION_PLAN.md) ·
-[Phases 2–3](docs/PHASE2_3_GAUNTLET.md) · [Phase 3.5](docs/PHASE3_5_TEAM_AND_SHARES.md).
+[Phases 2–3](docs/PHASE2_3_GAUNTLET.md) · [Phase 3.5](docs/PHASE3_5_TEAM_AND_SHARES.md) · [Phase 3.6](docs/PHASE3_6_ORDERS_AND_DISKS.md).

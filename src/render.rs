@@ -183,6 +183,9 @@ pub fn frame(app: &mut App, g: &mut Gfx) {
     if app.ui.view == View::Globe {
         app.refresh_globe();
     }
+    if app.ui.view == View::Team && app.ui.team_tab == crate::app::TeamTab::Orders {
+        app.refresh_order_preview();
+    }
     let mut hits = std::mem::take(&mut app.hits);
     hits.clear();
     g.clear(pal.primary);

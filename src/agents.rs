@@ -19,6 +19,7 @@
 use crate::clock::Local;
 use crate::config::{APP_VERSION, atomic_write};
 use crate::json::{self, Json};
+use crate::orders::{Order, OrderAction, Recur};
 use std::io;
 use std::path::Path;
 
@@ -174,6 +175,7 @@ pub struct Workspace {
     pub grants: Vec<Grant>,
     pub templates: Vec<Template>,
     pub messages: Vec<Message>,
+    pub orders: Vec<Order>,
     pub org: Org,
     pub sets: [Option<SetSource>; 2],
     pub visits: Vec<(String, u32)>,
@@ -195,6 +197,7 @@ impl Default for Workspace {
             grants: Vec::new(),
             templates: Vec::new(),
             messages: Vec::new(),
+            orders: Vec::new(),
             org: Org::Hierarchy,
             sets: [None, None],
             visits: Vec::new(),
@@ -286,6 +289,7 @@ impl Workspace {
         self.agents.retain(|a| !doomed.contains(&a.id));
         self.assignments.retain(|s| !doomed.contains(&s.agent));
         self.grants.retain(|g| !doomed.contains(&g.from) && !doomed.contains(&g.to));
+        self.orders.retain(|o| !doomed.contains(&o.agent));
         for s in self.sets.iter_mut() {
             if matches!(s, Some(SetSource::Agent(a)) if doomed.contains(a)) {
                 *s = None;
@@ -551,6 +555,40 @@ impl Workspace {
         Some((el, (t.secs > 0).then(|| (t.secs as u64).saturating_sub(el))))
     }
 
+    // ───────────── orders ─────────────
+
+    /// Register an order for an agent; returns its id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_order(&mut self, agent: u32, text: &str, recur: Recur, start: u64, end: Option<u64>, on_duty_only: bool, action: OrderAction, timebox: u32) -> Option<u32> {
+        self.agent(agent)?;
+        let id = self.fresh_id();
+        self.orders.push(Order {
+            id,
+            agent,
+            text: text.trim().chars().take(500).collect(),
+            recur,
+            start,
+            end,
+            on_duty_only,
+            action,
+            timebox,
+            last: 0,
+            fires: 0,
+            paused: false,
+        });
+        Some(id)
+    }
+
+    pub fn order_mut(&mut self, id: u32) -> Option<&mut Order> {
+        self.orders.iter_mut().find(|o| o.id == id)
+    }
+
+    /// Duty predicate for an agent at an absolute instant (calendar lookup).
+    pub fn duty_at(&self, agent: u32, t: u64) -> bool {
+        let l = crate::clock::local(t);
+        self.on_duty(agent, &l)
+    }
+
     // ───────────── templates ─────────────
 
     pub fn save_template(&mut self, agent: u32) -> Option<usize> {
@@ -667,6 +705,7 @@ impl Workspace {
                         .collect(),
                 ),
             ),
+            ("orders", Json::Arr(self.orders.iter().map(order_json).collect())),
             ("sets", Json::Arr(self.sets.iter().map(set_json).collect())),
             ("visits", Json::Arr(self.visits.iter().map(|(p, n)| Json::Arr(vec![Json::str(p), num(*n)])).collect())),
         ])
@@ -734,6 +773,7 @@ impl Workspace {
                 text: s(m.get("text")),
             })
             .collect();
+        let orders: Vec<Order> = arr("orders").iter().filter_map(parse_order).collect();
         let sets_v = arr("sets");
         let sets = [sets_v.first().and_then(parse_set), sets_v.get(1).and_then(parse_set)];
         let visits = arr("visits")
@@ -743,7 +783,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        let max_id = agents.iter().map(|a| a.id).chain(skills.iter().map(|s| s.id)).max().unwrap_or(0);
+        let max_id = agents.iter().map(|a| a.id).chain(skills.iter().map(|s| s.id)).chain(orders.iter().map(|o: &Order| o.id)).max().unwrap_or(0);
         Workspace {
             agents,
             skills,
@@ -751,6 +791,7 @@ impl Workspace {
             grants,
             templates,
             messages,
+            orders,
             org: if j.get("org").and_then(Json::as_str) == Some("flat") { Org::Flat } else { Org::Hierarchy },
             sets,
             visits,
@@ -811,6 +852,23 @@ impl Workspace {
                         ),
                     ),
                     ("working_hours", hours(&a.schedule)),
+                    (
+                        "orders",
+                        Json::Arr(
+                            self.orders
+                                .iter()
+                                .filter(|o| o.agent == a.id && !o.paused)
+                                .map(|o| {
+                                    Json::obj(vec![
+                                        ("text", Json::str(&o.text)),
+                                        ("schedule", Json::str(&format!("{}", crate::orders::Describe(o)))),
+                                        ("action", Json::str(o.action.id())),
+                                        ("timebox_secs", Json::Num(o.timebox as f64)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
                     ("command", Json::str(&a.command)),
                 ])
             })
@@ -830,6 +888,56 @@ impl Workspace {
             ("agents", Json::Arr(agents)),
         ])
     }
+}
+
+fn order_json(o: &Order) -> Json {
+    let n = |v: u64| Json::Num(v as f64);
+    let recur = match o.recur {
+        Recur::Once { at } => Json::obj(vec![("once", n(at))]),
+        Recur::Every { secs } => Json::obj(vec![("every", n(secs as u64))]),
+        Recur::Daily { minute, days } => Json::obj(vec![("daily", n(minute as u64)), ("days", n(days as u64))]),
+    };
+    Json::obj(vec![
+        ("id", n(o.id as u64)),
+        ("agent", n(o.agent as u64)),
+        ("text", Json::str(&o.text)),
+        ("recur", recur),
+        ("start", n(o.start)),
+        ("end", o.end.map_or(Json::Null, n)),
+        ("on_duty_only", Json::Bool(o.on_duty_only)),
+        ("action", Json::str(o.action.id())),
+        ("timebox", n(o.timebox as u64)),
+        ("last", n(o.last)),
+        ("fires", n(o.fires as u64)),
+        ("paused", Json::Bool(o.paused)),
+    ])
+}
+
+fn parse_order(j: &Json) -> Option<Order> {
+    let n = |k: &str| j.get(k).and_then(Json::as_f64).map(|v| v as u64);
+    let r = j.get("recur")?;
+    let rn = |k: &str| r.get(k).and_then(Json::as_f64).map(|v| v as u64);
+    let recur = if let Some(at) = rn("once") {
+        Recur::Once { at }
+    } else if let Some(secs) = rn("every") {
+        Recur::Every { secs: secs.max(60) as u32 }
+    } else {
+        Recur::Daily { minute: rn("daily")?.min(1439) as u16, days: (rn("days").unwrap_or(0x7F) & 0x7F) as u8 }
+    };
+    Some(Order {
+        id: n("id")? as u32,
+        agent: n("agent")? as u32,
+        text: j.get("text").and_then(Json::as_str).unwrap_or("").to_string(),
+        recur,
+        start: n("start").unwrap_or(0),
+        end: n("end"),
+        on_duty_only: j.get("on_duty_only").and_then(Json::as_bool).unwrap_or(false),
+        action: OrderAction::parse(j.get("action").and_then(Json::as_str).unwrap_or("")),
+        timebox: n("timebox").unwrap_or(0) as u32,
+        last: n("last").unwrap_or(0),
+        fires: n("fires").unwrap_or(0) as u32,
+        paused: j.get("paused").and_then(Json::as_bool).unwrap_or(false),
+    })
 }
 
 fn set_json(s: &Option<SetSource>) -> Json {
@@ -961,14 +1069,20 @@ mod tests {
         ws.toggle_assignment("/x", lead);
         ws.share_space(lead, peer, "/x", R).unwrap();
         ws.post(0, 0, "kickoff", 1).unwrap();
+        ws.add_order(lead, "index docs", Recur::Every { secs: 900 }, 10, Some(99_999), true, OrderAction::Launch, 1500).unwrap();
+        ws.add_order(peer, "standup", Recur::Daily { minute: 570, days: 0x1F }, 10, None, false, OrderAction::Message, 0).unwrap();
+        ws.add_order(peer, "ping", Recur::Once { at: 500 }, 10, None, false, OrderAction::AskAi, 0).unwrap();
         ws.org = Org::Flat;
         ws.agent_mut(lead).unwrap().timer = Some(Timer { start: 9, secs: 0 });
         ws.sets = [Some(SetSource::Query("videos".into())), Some(SetSource::Agent(lead))];
         ws.bump_visit("/x");
         let back = Workspace::from_json(&json::parse(&ws.to_json().to_pretty()).unwrap());
         assert_eq!(back, ws);
+        ws.remove_agent(peer);
+        assert_eq!(ws.orders.len(), 1, "orders follow their agent");
         let m = ws.manifest("id");
         assert_eq!(m.get("organisation").and_then(Json::as_str), Some("Flat team"));
+        assert!(m.to_pretty().contains("every 15m · on duty"), "orders exported with their schedule");
     }
 
     #[test]

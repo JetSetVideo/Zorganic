@@ -29,6 +29,7 @@ pub mod editor;
 pub mod fsindex;
 pub mod identity;
 pub mod json;
+pub mod orders;
 pub mod png;
 pub mod query;
 pub mod script;

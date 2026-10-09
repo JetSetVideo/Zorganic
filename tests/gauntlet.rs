@@ -148,6 +148,22 @@ fn gauntlet_every_view_and_panel_is_allocation_free() {
         }
         assert_eq!(thread_allocations() - before, 0, "hot-path allocations in {view:?}/{panel:?}/{tab:?}/{atab:?}");
     }
+    // Team view: every right-hand tab, with live orders on the rings.
+    app.ui.view = View::Team;
+    app.ui.panel = Panel::None;
+    app.ui.order_draft = "index docs every 15 min".into();
+    app.dispatch(Action::AddOrder);
+    for t in maxnager::app::TeamTab::ALL {
+        app.ui.team_tab = t;
+        render::frame(&mut app, &mut g);
+        render::frame(&mut app, &mut g);
+        let before = thread_allocations();
+        for _ in 0..20 {
+            app.dirty = true;
+            render::frame(&mut app, &mut g);
+        }
+        assert_eq!(thread_allocations() - before, 0, "hot-path allocations in Team/{t:?}");
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -156,8 +172,8 @@ fn gauntlet_three_click_law() {
     let (mut app, mut g, root) = boot("bfs", 0);
     app.cd("src");
     app.dispatch(Action::Select(app.items[0])); // a selection exposes the inspector
-    type State = (View, Panel, Tab, AgentTab);
-    let start: State = (View::Carousel, Panel::None, Tab::General, AgentTab::Agents);
+    type State = (View, Panel, Tab, AgentTab, maxnager::app::TeamTab);
+    let start: State = (View::Carousel, Panel::None, Tab::General, AgentTab::Agents, maxnager::app::TeamTab::Calendar);
     let mut depth: HashMap<String, u32> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut queue = VecDeque::from([(start, 0u32)]);
@@ -165,7 +181,8 @@ fn gauntlet_three_click_law() {
         if !seen.insert(format!("{st:?}")) || d >= 3 {
             continue;
         }
-        let (view, panel, tab, atab) = st;
+        let (view, panel, tab, atab, ttab) = st;
+        app.ui.team_tab = ttab;
         app.ui.view = view;
         app.ui.panel = panel;
         app.ui.tab = tab;
@@ -183,10 +200,11 @@ fn gauntlet_three_click_law() {
             let e = depth.entry(key).or_insert(d + 1);
             *e = (*e).min(d + 1);
             let next = match hit.action {
-                Action::TogglePanel(p) => Some((view, if panel == p { Panel::None } else { p }, tab, atab)),
-                Action::OpenTab(t) => Some((view, Panel::Settings, t, atab)),
-                Action::OpenAgentTab(t) => Some((view, Panel::Agents, tab, t)),
-                Action::SetView(v) => Some((v, panel, tab, atab)),
+                Action::TogglePanel(p) => Some((view, if panel == p { Panel::None } else { p }, tab, atab, ttab)),
+                Action::OpenTab(t) => Some((view, Panel::Settings, t, atab, ttab)),
+                Action::OpenAgentTab(t) => Some((view, Panel::Agents, tab, t, ttab)),
+                Action::SetView(v) => Some((v, panel, tab, atab, ttab)),
+                Action::SetTeamTab(t) => Some((view, panel, tab, atab, t)),
                 _ => None,
             };
             if let Some(n) = next {
@@ -216,13 +234,25 @@ fn gauntlet_three_click_law() {
         "SetOrg(Flat)",
         "ToggleHour(0, 9)",
         "TimerStart(1500)",
-        "SendMessage",
         "FromTemplate(0)",
+        "SetTeamTab(Orders)",
         "SchedulePreset(1)",
     ] {
         assert_eq!(at(k), 2, "{k} must be secondary (2 clicks)");
     }
-    for k in ["RegenerateSecret", "CopySecret", "Rebind(0)", "ExportManifest", "SetProvider(Anthropic)", "SetLayout(Azerty)", "Rescan"] {
+    for k in [
+        "RegenerateSecret",
+        "CopySecret",
+        "Rebind(0)",
+        "ExportManifest",
+        "SetProvider(Anthropic)",
+        "SetLayout(Azerty)",
+        "Rescan",
+        "AddOrder",
+        "SendMessage",
+        "OrderFreq(3)",
+        "OrderDuty",
+    ] {
         assert_eq!(at(k), 3, "{k} must be tertiary (3 clicks)");
     }
     assert!(depth.values().all(|&d| d <= 3));
@@ -393,6 +423,7 @@ fn gauntlet_globe_dive_and_team_enforcement_by_cursor() {
     click(&mut app, &mut g, Action::FromTemplate(0)); // Reader under Coder
     let reader = app.agent_sel.unwrap();
     assert_eq!(app.ws.agent(reader).unwrap().parent, Some(coder));
+    click(&mut app, &mut g, Action::SetTeamTab(maxnager::app::TeamTab::Channel));
     click(&mut app, &mut g, Action::SpeakAs(reader));
     click(&mut app, &mut g, Action::MessageTo(lead));
     app.on_text("status?");
@@ -404,11 +435,56 @@ fn gauntlet_globe_dive_and_team_enforcement_by_cursor() {
     assert_eq!(app.ws.messages.len(), 1, "flat team: open floor");
     // Calendar: clicking an hour cell toggles it.
     click(&mut app, &mut g, Action::AgentSelect(coder));
+    click(&mut app, &mut g, Action::SetTeamTab(maxnager::app::TeamTab::Calendar));
     let before = app.ws.agent(coder).unwrap().schedule[2];
     click(&mut app, &mut g, Action::ToggleHour(2, 20));
     assert_eq!(app.ws.agent(coder).unwrap().schedule[2], before ^ (1 << 20));
     // Launch is refused without territory, then without X.
     app.dispatch(Action::LaunchAgent(reader));
     assert!(app.effects.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gauntlet_orders_by_cursor_and_rights_at_fire_time() {
+    use maxnager::app::TeamTab;
+    use maxnager::orders::{OrderAction, Recur};
+    let (mut app, mut g, root) = boot("orders", 0);
+    click(&mut app, &mut g, Action::SetView(View::Team));
+    let lead = app.ws.agents[0].id;
+    click(&mut app, &mut g, Action::AgentSelect(lead));
+    click(&mut app, &mut g, Action::SetTeamTab(TeamTab::Orders));
+    // Plain language + chips → a scheduled order with a time-box.
+    click(&mut app, &mut g, Action::Focus(maxnager::app::Field::OrderText));
+    app.on_text("refactor src weekdays at 9:30");
+    click(&mut app, &mut g, Action::OrderAct(OrderAction::Launch));
+    click(&mut app, &mut g, Action::OrderBox(1500));
+    click(&mut app, &mut g, Action::AddOrder);
+    assert_eq!(app.ws.orders.len(), 1);
+    let o = app.ws.orders[0].clone();
+    assert_eq!(o.recur, Recur::Daily { minute: 570, days: 0x1F });
+    assert_eq!((o.action, o.timebox), (OrderAction::Launch, 1500));
+    assert!(app.ui.order_draft.is_empty(), "composer cleared after adding");
+    // Fire now: no territory → refused in the channel, but the time-box starts.
+    render::frame(&mut app, &mut g);
+    click(&mut app, &mut g, Action::FireOrder(o.id));
+    assert!(app.effects.is_empty(), "launch refused without territory");
+    assert!(app.ws.messages.iter().any(|m| m.text.contains("was not launched")));
+    assert!(app.ws.agent(lead).unwrap().timer.is_some(), "time-box linked to the chrono");
+    // Give the agent a territory: the same order now launches with its text.
+    let src = app.resolve("src").unwrap();
+    let p = app.path_string(src).unwrap();
+    app.ws.toggle_assignment(&p, lead);
+    app.dispatch(Action::FireOrder(o.id));
+    assert!(matches!(app.effects.last(), Some(maxnager::app::Effect::Launch(d, c)) if d.ends_with("src") && c.contains("'refactor src weekdays at 9:30'")));
+    // Pause stops scheduling; the clock fires due orders by itself.
+    click(&mut app, &mut g, Action::PauseOrder(o.id));
+    assert!(app.next_order_due().is_none());
+    app.dispatch(Action::PauseOrder(o.id));
+    let id2 = app.ws.add_order(lead, "tick", Recur::Every { secs: 60 }, app.now_unix() - 120, None, false, OrderAction::Message, 0).unwrap();
+    let before = app.ws.messages.len();
+    app.tick(app.now + 1.0);
+    assert!(app.ws.messages.len() > before, "overdue order fired from tick()");
+    assert_eq!(app.ws.orders.iter().find(|o| o.id == id2).unwrap().fires, 1, "catch-up fires once, not once per missed slot");
     let _ = std::fs::remove_dir_all(root);
 }

@@ -14,6 +14,7 @@ use crate::config::{
 };
 use crate::editor::TextBuffer;
 use crate::fsindex::{self, Category, Indexer, ROOT, Tree};
+use crate::orders::{self, Order, OrderAction, Recur};
 use crate::identity::HardwareAnchor;
 use crate::query::{self, LayoutHint, Query, SetOp};
 use crate::shortcuts::{BINDABLE, Layout, Shortcuts};
@@ -219,7 +220,33 @@ pub enum Field {
     AiKey,
     RagEndpoint,
     Message,
+    OrderText,
 }
+
+/// Right-hand column of the Team view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TeamTab {
+    Calendar,
+    Orders,
+    Channel,
+}
+
+impl TeamTab {
+    pub const ALL: [TeamTab; 3] = [TeamTab::Calendar, TeamTab::Orders, TeamTab::Channel];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TeamTab::Calendar => "Calendar",
+            TeamTab::Orders => "Orders",
+            TeamTab::Channel => "Channel",
+        }
+    }
+}
+
+/// Frequency chips of the order composer.
+pub const ORDER_FREQS: [&str; 6] = ["once", "every 15m", "hourly", "daily", "weekdays", "weekly"];
+/// Period chips of the order composer.
+pub const ORDER_PERIODS: [&str; 4] = ["no end", "today", "7 days", "30 days"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
@@ -311,6 +338,18 @@ pub enum Action {
     MessageTo(u32),
     SendMessage,
     AgentReply,
+    // orders (agent ⇄ chrono ⇄ calendar)
+    SetTeamTab(TeamTab),
+    OrderFreq(u8),
+    OrderTime(i16),
+    OrderPeriod(u8),
+    OrderDuty,
+    OrderAct(OrderAction),
+    OrderBox(u32),
+    AddOrder,
+    PauseOrder(u32),
+    DeleteOrder(u32),
+    FireOrder(u32),
     // storage & keyboard
     Rescan,
     ToggleHidden,
@@ -374,6 +413,14 @@ impl Action {
             "To" => Action::MessageTo(n()?),
             "Send" => Action::SendMessage,
             "Reply" => Action::AgentReply,
+            "TeamTab" => Action::SetTeamTab(TeamTab::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(arg))?),
+            "Freq" => Action::OrderFreq(n()?.min(5) as u8),
+            "Period" => Action::OrderPeriod(n()?.min(3) as u8),
+            "Duty" => Action::OrderDuty,
+            "OrderAct" => Action::OrderAct(OrderAction::parse(arg)),
+            "Box" => Action::OrderBox(n()?),
+            "AddOrder" => Action::AddOrder,
+            "Fire" => Action::FireOrder(n()?),
             "AgentSelect" => Action::AgentSelect(n()?),
             "Launch" => Action::LaunchAgent(n()?),
             "SubagentNew" => Action::SubagentNew,
@@ -558,6 +605,14 @@ pub struct Ui {
     pub speak_as: u32,
     pub msg_to: u32,
     pub msg_draft: String,
+    pub team_tab: TeamTab,
+    pub order_draft: String,
+    pub order_freq: u8,
+    pub order_minute: u16,
+    pub order_period: u8,
+    pub order_duty: bool,
+    pub order_action: OrderAction,
+    pub order_box: u32,
     zoom_acc: f32,
 }
 
@@ -634,6 +689,9 @@ pub struct InspectCache {
 }
 
 pub struct App {
+    /// Composer preview, rebuilt only when its inputs change.
+    pub order_pv: Option<Order>,
+    order_pv_key: u64,
     #[cfg(target_os = "macos")]
     pub globe: crate::scene::GlobeLayout,
     globe_key: (u64, u32, usize),
@@ -701,6 +759,8 @@ impl App {
         }
         let view = cfg.view;
         let mut app = App {
+            order_pv: None,
+            order_pv_key: 0,
             #[cfg(target_os = "macos")]
             globe: Default::default(),
             globe_key: (0, u32::MAX, 0),
@@ -732,6 +792,14 @@ impl App {
                 speak_as: 0,
                 msg_to: 0,
                 msg_draft: String::new(),
+                team_tab: TeamTab::Calendar,
+                order_draft: String::new(),
+                order_freq: 1,
+                order_minute: 9 * 60,
+                order_period: 0,
+                order_duty: false,
+                order_action: OrderAction::Message,
+                order_box: 0,
                 zoom_acc: 0.0,
             },
             hits: Vec::with_capacity(512),
@@ -1117,6 +1185,7 @@ impl App {
             Field::AiKey => &self.ui.key_draft,
             Field::RagEndpoint => &self.cfg.ai.rag_endpoint,
             Field::Message => &self.ui.msg_draft,
+            Field::OrderText => &self.ui.order_draft,
         }
     }
 
@@ -1132,6 +1201,7 @@ impl App {
             Field::AiKey => &mut self.ui.key_draft,
             Field::RagEndpoint => &mut self.cfg.ai.rag_endpoint,
             Field::Message => &mut self.ui.msg_draft,
+            Field::OrderText => &mut self.ui.order_draft,
         })
     }
 
@@ -1571,6 +1641,28 @@ impl App {
                 }
             }
             Action::AgentReply => self.agent_reply(),
+            Action::SetTeamTab(t) => self.ui.team_tab = t,
+            Action::OrderFreq(f) => self.ui.order_freq = f,
+            Action::OrderTime(d) => self.ui.order_minute = ((self.ui.order_minute as i32 + d as i32).rem_euclid(1440)) as u16,
+            Action::OrderPeriod(p) => self.ui.order_period = p,
+            Action::OrderDuty => self.ui.order_duty = !self.ui.order_duty,
+            Action::OrderAct(a) => self.ui.order_action = a,
+            Action::OrderBox(b) => self.ui.order_box = if self.ui.order_box == b { 0 } else { b },
+            Action::AddOrder => self.add_order(),
+            Action::PauseOrder(id) => {
+                if let Some(o) = self.ws.order_mut(id) {
+                    o.paused = !o.paused;
+                    self.persist_ws();
+                }
+            }
+            Action::DeleteOrder(id) => {
+                self.ws.orders.retain(|o| o.id != id);
+                self.persist_ws();
+            }
+            Action::FireOrder(id) => {
+                let now = self.now_unix();
+                self.fire_order(id, now);
+            }
             Action::Rescan => self.rescan(),
             Action::ToggleHidden => {
                 self.cfg.show_hidden = !self.cfg.show_hidden;
@@ -1649,12 +1741,177 @@ impl App {
             self.toast("Agent replies need an AI provider (Settings › AI). Messaging works offline.".into());
             return;
         }
+        self.ask_agent(id);
+    }
+
+    fn ask_agent(&mut self, id: u32) {
         let Some(system) = self.agent_brief(id) else { return };
         let user = self.agent_transcript(id);
         let key = ai::keychain_get(self.cfg.ai.provider.id());
         self.chat_busy = true;
         self.chat_agent = id;
         self.chat_rx = Some(ai::spawn_chat(self.cfg.ai.clone(), key, system, user));
+    }
+
+    /// Refresh the cached composer preview when draft, chips, agent or minute change.
+    pub fn refresh_order_preview(&mut self) {
+        let u = &self.ui;
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |v: u64| h = (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+        for b in u.order_draft.bytes() {
+            eat(b as u64);
+        }
+        for v in [
+            u.order_freq as u64,
+            u.order_minute as u64,
+            u.order_period as u64,
+            u.order_duty as u64,
+            u.order_action as u64,
+            u.order_box as u64,
+            self.agent_sel.map_or(u64::MAX, |a| a as u64),
+            self.local.minute_of_day() as u64,
+        ] {
+            eat(v);
+        }
+        if h != self.order_pv_key {
+            self.order_pv_key = h;
+            self.order_pv = self.order_preview();
+        }
+    }
+
+    /// The order the composer would create right now (chips + plain language).
+    pub fn order_preview(&self) -> Option<Order> {
+        let agent = self.agent_sel?;
+        let now = self.now_unix();
+        let u = &self.ui;
+        let parsed = orders::parse(&u.order_draft, now);
+        let today = self.local.wday;
+        let daily_at = |days: u8| Recur::Daily { minute: u.order_minute, days };
+        let chip = match u.order_freq {
+            0 => {
+                // "once" at the composer time: today if still ahead, else tomorrow.
+                let mut at = orders::midnight(now) + u.order_minute as u64 * 60;
+                if at <= now {
+                    at = orders::midnight(at + 86_400 + 4 * 3600) + u.order_minute as u64 * 60;
+                }
+                Recur::Once { at }
+            }
+            1 => Recur::Every { secs: 900 },
+            2 => Recur::Every { secs: 3600 },
+            3 => daily_at(orders::ALL_DAYS),
+            4 => daily_at(orders::WEEKDAYS),
+            _ => daily_at(1 << today),
+        };
+        let end = parsed.end.or(match u.order_period {
+            1 => Some(orders::midnight(now) + 86_400 - 1),
+            2 => Some(now + 7 * 86_400),
+            3 => Some(now + 30 * 86_400),
+            _ => None,
+        });
+        Some(Order {
+            id: 0,
+            agent,
+            text: u.order_draft.trim().to_string(),
+            recur: parsed.recur.unwrap_or(chip),
+            start: now,
+            end,
+            on_duty_only: u.order_duty || parsed.on_duty_only,
+            action: parsed.action.unwrap_or(u.order_action),
+            timebox: if parsed.timebox > 0 { parsed.timebox } else { u.order_box },
+            last: 0,
+            fires: 0,
+            paused: false,
+        })
+    }
+
+    fn add_order(&mut self) {
+        let Some(o) = self.order_preview() else {
+            self.toast("Select an agent first".into());
+            return;
+        };
+        if o.text.is_empty() {
+            self.toast("Write the order first (plain language works: “every 15 min during work hours”)".into());
+            return;
+        }
+        let duty = |t: u64| self.ws.duty_at(o.agent, t);
+        if orders::next_after(&o, 0, &duty).is_none() {
+            self.toast("This schedule never fires (check the period / duty hours)".into());
+            return;
+        }
+        if self.ws.add_order(o.agent, &o.text, o.recur, o.start, o.end, o.on_duty_only, o.action, o.timebox).is_some() {
+            self.ui.order_draft.clear();
+            self.persist_ws();
+            let name = self.ws.agent(o.agent).map(|a| a.name.clone()).unwrap_or_default();
+            self.toast(format!("Order for {name}: {}", orders::Describe(&o)));
+        }
+    }
+
+    /// Orders whose next fire time has passed.
+    fn fire_due_orders(&mut self, now: u64) {
+        let mut due = Vec::new();
+        for o in &self.ws.orders {
+            let duty = |t: u64| self.ws.duty_at(o.agent, t);
+            if orders::next_fire(o, &duty).is_some_and(|t| t <= now) {
+                due.push(o.id);
+            }
+        }
+        for id in due {
+            self.fire_order(id, now);
+        }
+    }
+
+    /// Deliver an order: channel message, optional time-box timer, then the
+    /// action — each through the rights gate.
+    pub fn fire_order(&mut self, id: u32, now: u64) {
+        let Some(o) = self.ws.order_mut(id) else { return };
+        o.last = now;
+        o.fires += 1;
+        let o = o.clone();
+        let Some(agent) = self.ws.agent(o.agent) else { return };
+        let (name, cmd) = (agent.name.clone(), agent.command.trim().to_string());
+        let sched = format!("{}", orders::Describe(&o));
+        let _ = self.ws.post(0, o.agent, &format!("⏰ {} [{sched}]", o.text), now);
+        if o.timebox > 0 {
+            if let Some(a) = self.ws.agent_mut(o.agent) {
+                a.timer = Some(Timer { start: now, secs: o.timebox });
+            }
+        }
+        match o.action {
+            OrderAction::Message => {}
+            OrderAction::Launch => match self.ws.launch_target(o.agent) {
+                Ok(t) => {
+                    let dir = PathBuf::from(t);
+                    let dir = if dir.is_dir() { dir } else { dir.parent().map(PathBuf::from).unwrap_or(dir) };
+                    let base = if cmd.is_empty() { "claude".to_string() } else { cmd };
+                    let quoted = format!("'{}'", o.text.replace('\'', r"'\''"));
+                    self.effects.push(Effect::Launch(dir, format!("{base} {quoted}")));
+                }
+                Err(d) => {
+                    let _ = self.ws.post(0, o.agent, &format!("✗ {name} was not launched: {}", d.explain()), now);
+                }
+            },
+            OrderAction::AskAi => {
+                if self.cfg.ai.ready() && !self.chat_busy {
+                    self.ask_agent(o.agent);
+                } else {
+                    let _ = self.ws.post(0, o.agent, "(AI offline or busy — order delivered as a message)", now);
+                }
+            }
+        }
+        self.persist_ws();
+        self.toast(format!("⏰ {name}: {}", o.text));
+    }
+
+    /// Soonest pending order across the team (unix seconds).
+    pub fn next_order_due(&self) -> Option<u64> {
+        self.ws
+            .orders
+            .iter()
+            .filter_map(|o| {
+                let duty = |t: u64| self.ws.duty_at(o.agent, t);
+                orders::next_fire(o, &duty)
+            })
+            .min()
     }
 
     fn poll_chat(&mut self) {
@@ -1730,7 +1987,11 @@ impl App {
                 // Type-to-chat in the Team view, type-to-search everywhere else.
                 if s.chars().any(|c| !c.is_control() && !c.is_whitespace()) {
                     if self.ui.view == View::Team {
-                        self.set_focus(Focus::Field(Field::Message));
+                        let f = if self.ui.team_tab == TeamTab::Orders { Field::OrderText } else { Field::Message };
+                        if f == Field::Message {
+                            self.ui.team_tab = TeamTab::Channel;
+                        }
+                        self.set_focus(Focus::Field(f));
                     } else {
                         self.set_focus(Focus::Field(Field::Search));
                         self.search.text.clear();
@@ -1816,6 +2077,7 @@ impl App {
                 Field::Search => self.deep_search(),
                 Field::AiKey => self.dispatch(Action::SaveKey),
                 Field::Message => self.dispatch(Action::SendMessage),
+                Field::OrderText => self.dispatch(Action::AddOrder),
                 _ => self.set_focus(Focus::None),
             },
             Key::Escape => {
@@ -1995,7 +2257,7 @@ impl App {
             }
             Some(Action::FieldText) | None => {}
             Some(a) => {
-                let keeps_focus = matches!(a, Action::Focus(_) | Action::SaveKey | Action::DeepSearch | Action::AskAi | Action::PanelBlock | Action::SendMessage | Action::AgentReply | Action::SpeakAs(_) | Action::MessageTo(_));
+                let keeps_focus = matches!(a, Action::Focus(_) | Action::SaveKey | Action::DeepSearch | Action::AskAi | Action::PanelBlock | Action::SendMessage | Action::AgentReply | Action::SpeakAs(_) | Action::MessageTo(_) | Action::AddOrder | Action::OrderFreq(_) | Action::OrderTime(_) | Action::OrderPeriod(_) | Action::OrderDuty | Action::OrderAct(_) | Action::OrderBox(_));
                 if !keeps_focus && matches!(self.ui.focus, Focus::Field(_)) {
                     self.set_focus(Focus::None);
                 }
@@ -2164,7 +2426,11 @@ impl App {
         self.refresh_items();
         self.poll_ai();
         self.poll_chat();
-        let local = clock::local(self.now_unix());
+        let unix = self.now_unix();
+        if !self.ws.orders.is_empty() {
+            self.fire_due_orders(unix);
+        }
+        let local = clock::local(unix);
         if local.min != self.local.min || (self.ui.view == View::Team && local.sec != self.local.sec) {
             self.dirty = true;
         }
@@ -2202,6 +2468,9 @@ impl App {
         // Clock: next minute; Team view ticks every second for timers/needles.
         let secs = if self.ui.view == View::Team { 1 } else { self.local.secs_to_next_minute().max(1) };
         t = t.min(secs as f64);
+        if let Some(due) = self.next_order_due() {
+            t = t.min(due.saturating_sub(self.now_unix()).max(1) as f64);
+        }
         if self.ui.focused && self.ui.focus != Focus::None {
             let phase = (now - self.ui.blink_epoch).max(0.0) / CARET_BLINK_S;
             t = t.min((phase.floor() + 1.0 - phase) * CARET_BLINK_S);

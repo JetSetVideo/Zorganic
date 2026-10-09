@@ -4,7 +4,7 @@
 //! * secondary (30%) — structural chrome: toolbar, status bar, panels
 //! * tertiary  (10%) — accent: caret, active controls, highlights
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {

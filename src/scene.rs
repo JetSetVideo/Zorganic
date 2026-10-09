@@ -12,7 +12,8 @@
 //! Visual encoding: type → hue · age → saturation · size → box depth /
 //! disc radius · visit frequency → elevation.
 
-use crate::app::{Action, App, LIST_ROW, Rect, View};
+use crate::app::{Action, App, LIST_ROW, ORDER_FREQS, ORDER_PERIODS, Rect, TeamTab, View};
+use crate::orders::{self, OrderAction};
 use crate::fsindex::Node;
 use crate::platform::macos::gfx::FontSlot;
 use crate::query::SetOp;
@@ -289,6 +290,12 @@ fn pct(share: f32) -> StackStr<16> {
 pub struct GlobeLayout {
     /// The shown items: all of them, or the largest GLOBE_MAX by size.
     pub ids: Vec<u32>,
+    /// Repartition disk per item: up to 5 largest children + "other".
+    pub pie: Vec<([(f32, Rgb); 6], u8)>,
+    /// The centre folder's own repartition (its largest items).
+    pub center_pie: ([(f32, Rgb); 6], u8),
+    /// Share above which an item gets a cone (top 60 when the folder is large).
+    pub cone_floor: f32,
     pub dir: Vec<[f32; 3]>,
     pub rad: Vec<f32>,
     pub real: Vec<f32>,
@@ -358,7 +365,57 @@ pub fn globe_layout(app: &App) -> GlobeLayout {
             break;
         }
     }
-    GlobeLayout { ids, dir: dir[..n].iter().map(|v| [v.x, v.y, v.z]).collect(), rad: rad[..n].to_vec(), real: real[..n].to_vec() }
+    let now = app.now_unix();
+    let pie = ids.iter().map(|&id| repartition(app, app.tree.node(id), now)).collect();
+    let center_pie = repartition(app, app.tree.node(app.cwd), now);
+    let mut sorted: Vec<f32> = real[..n].to_vec();
+    sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+    let cone_floor = sorted.get(59).copied().unwrap_or(0.0);
+    GlobeLayout { ids, pie, center_pie, cone_floor, dir: dir[..n].iter().map(|v| [v.x, v.y, v.z]).collect(), rad: rad[..n].to_vec(), real: real[..n].to_vec() }
+}
+
+/// What a node is made of: its 5 largest children (true shares, type
+/// colours) and the remainder as "other". Files are a single full disk.
+fn repartition(app: &App, node: &Node, now: u64) -> ([(f32, Rgb); 6], u8) {
+    let mut segs = [(0f32, Rgb(0, 0, 0)); 6];
+    if !node.is_dir || node.children.is_empty() || node.size == 0 {
+        segs[0] = (1.0, tint(node, now));
+        return (segs, 1);
+    }
+    let mut top: [(u64, u32); 5] = [(0, u32::MAX); 5];
+    for &c in &node.children {
+        let sz = app.tree.node(c).size;
+        if sz > top[4].0 {
+            top[4] = (sz, c);
+            top.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        }
+    }
+    let total = node.size as f32;
+    let mut k = 0;
+    let mut used = 0.0;
+    for &(sz, c) in top.iter().filter(|(sz, c)| *sz > 0 && *c != u32::MAX) {
+        let sh = sz as f32 / total;
+        segs[k] = (sh, tint(app.tree.node(c), now));
+        used += sh;
+        k += 1;
+    }
+    if used < 0.999 {
+        segs[k] = (1.0 - used, Rgb::hex(0x6B7280));
+        k += 1;
+    }
+    (segs, k as u8)
+}
+
+/// Ring chart: segments laid clockwise from 12 o'clock.
+fn donut(cx: &mut Cx, x: f32, y: f32, r_out: f32, r_in: f32, segs: &[(f32, Rgb)], alpha: f32) {
+    let mut a = -PI * 0.5;
+    for &(sh, c) in segs {
+        let span = sh * 2.0 * PI;
+        if span > 0.004 {
+            arc(cx, x, y, (r_in + r_out) * 0.5, a, a + span, r_out - r_in, c, alpha);
+        }
+        a += span;
+    }
 }
 
 fn globe(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
@@ -411,16 +468,6 @@ fn globe(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
     let center_px = lerp(28.0 * s, (focal / cam.dist * 0.34).clamp(30.0 * s, 92.0 * s), k);
     let cnode = app.tree.node(app.cwd);
     let ccol = if app.search.active { p.active_bg } else { tint(cnode, now) };
-    // Spokes (behind everything).
-    if n <= 240 {
-        for &(d, i) in order.iter() {
-            if d > 0.0 {
-                let (x, y, _) = proj[i as usize];
-                let a = if d < cam.dist { 0.18 } else { 0.07 } * k;
-                cx.g.line(cxp, cyp, x, y, s.max(1.0), app.tree.node(lay.ids[i as usize]).cat.color(), a);
-            }
-        }
-    }
     let mut center_drawn = false;
     let mut labelled = 0;
     for &(d, i) in order.iter() {
@@ -430,6 +477,8 @@ fn globe(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
         // The centre sits at depth = cam.dist: draw it between back and front.
         if !center_drawn && d < cam.dist {
             draw_center(app, cx, cxp, cyp, center_px, ccol);
+            let (cs, cn) = &lay.center_pie;
+            donut(cx, cxp, cyp, center_px * 0.78, center_px * 0.6, &cs[..*cn as usize], 0.95);
             center_drawn = true;
         }
         let iu = i as usize;
@@ -441,22 +490,37 @@ fn globe(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
         let alpha = (if back { 0.3 } else { 0.62 }) * (0.25 + 0.75 * k);
         let (x, y, _) = proj[iu];
         let size_px = focal / d * rad[iu] * 2.0;
+        let r = (size_px * 0.5).max(2.0 * s);
+        // Cone from the centre to the node: its base is the node's disk, so
+        // its width is the node's share of the centre folder.
+        let (dx, dy) = (x - cxp, y - cyp);
+        let len = (dx * dx + dy * dy).sqrt();
+        // Cones for the largest items only on big folders (fill cost + legibility).
+        let coned = n <= 120 || real[iu] >= lay.cone_floor;
+        if coned && len > r && k > 0.05 {
+            let (nx, ny) = (-dy / len * r, dx / len * r);
+            let a = (if back { 0.06 } else { 0.15 }) * k;
+            cx.g.fill_convex(&[(cxp, cyp), (x + nx, y + ny), (x - nx, y - ny)], col, a);
+        }
         let selected = app.selected == Some(id);
         if selected || cx.hover == Some(Action::Select(id)) {
-            cx.g.disc(x, y, size_px * 0.75 + 3.0 * s, p.active_bg, if selected { 0.7 } else { 0.3 });
+            cx.g.disc(x, y, r + 4.0 * s, p.active_bg, if selected { 0.85 } else { 0.35 });
         }
-        if size_px < 7.0 * s {
-            cx.g.disc(x, y, (size_px * 0.5).max(1.6 * s), col, alpha + 0.2);
+        if r < 9.0 * s {
+            // Too small for a readable repartition: a plain type-coloured dot.
+            cx.g.disc(x, y, r, col, alpha + 0.2);
         } else {
-            let h = rad[iu];
-            let yaw = pos[iu].x.atan2(pos[iu].z);
-            let _ = draw_box(cx, &cam, pos[iu], v3(h, h, h), yaw, 0.0, col, alpha, col.mix(Rgb(255, 255, 255), 0.18));
-            cx.g.icon(node.cat.icon(), (size_px * 0.62).clamp(10.0 * s, 72.0 * s), x, y, if back { 0.45 } else { 0.95 } * k);
+            // Repartition disk: what this folder is made of.
+            let (segs, ns) = &lay.pie[iu];
+            donut(cx, x, y, r, r * 0.6, &segs[..*ns as usize], (alpha + 0.25).min(0.95));
+            cx.g.disc(x, y, r * 0.58, p.surface, alpha);
+            cx.g.icon(node.cat.icon(), (r * 0.95).clamp(9.0 * s, 64.0 * s), x, y, if back { 0.45 } else { 0.95 } * k);
         }
         let hit = (size_px / s).max(14.0);
         cx.hit(x / s - hit * 0.5, y / s - hit * 0.5, hit, hit, Action::Select(id));
         // Labels: name + honest share for the front items that matter.
-        let worth = (!back && (real[iu] >= 0.02 || n <= 40)) || real[iu] >= 0.08;
+        let near_center = len < center_px * 1.3;
+        let worth = ((!back && (real[iu] >= 0.02 || n <= 40)) || real[iu] >= 0.08) && !near_center;
         if worth && k > 0.6 && labelled < 40 {
             labelled += 1;
             let ly = y + size_px * 0.62;
@@ -469,6 +533,8 @@ fn globe(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
     }
     if !center_drawn {
         draw_center(app, cx, cxp, cyp, center_px, ccol);
+        let (cs, cn) = &lay.center_pie;
+        donut(cx, cxp, cyp, center_px * 0.78, center_px * 0.6, &cs[..*cn as usize], 0.95);
     }
     if truncated {
         let note = stackstr::fmt::<96>(format_args!("showing the {} largest of {} items · Grid / List show all", n, app.items.len()));
@@ -674,7 +740,10 @@ pub fn agent_color(c: u8) -> Rgb {
 }
 
 fn arc(cx: &mut Cx, x: f32, y: f32, r: f32, a0: f32, a1: f32, w: f32, c: Rgb, alpha: f32) {
-    let segs = (((a1 - a0).abs() / 0.12).ceil() as usize).clamp(1, 64);
+    // Subdivide by on-screen length (~6 px per piece): small rings stay cheap,
+    // big ones stay round.
+    let step = (6.0 / r.max(1.0)).clamp(0.08, 0.5);
+    let segs = (((a1 - a0).abs() / step).ceil() as usize).clamp(1, 64);
     let (r0, r1) = (r - w * 0.5, r + w * 0.5);
     for q in 0..segs {
         let t0 = a0 + (a1 - a0) * q as f32 / segs as f32;
@@ -798,6 +867,17 @@ fn team(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
             };
             arc(cx, x, yy, r + 4.0 * s, -PI * 0.5, -PI * 0.5 + frac * 2.0 * PI, 3.0 * s, p.active_bg, 1.0);
         }
+        // Order fires today: ticks just outside the calendar ring.
+        let day0 = orders::midnight(now);
+        let mut fires = [0u64; 256];
+        let nf = agent_fires(app, id, day0, day0 + 86_400, &mut fires);
+        for &f in &fires[..nf.min(96)] {
+            let frac = (f - day0) as f32 / 86_400.0;
+            let ang = -PI * 0.5 + frac * 2.0 * PI;
+            let past = f <= now;
+            let rr = ring_r + 11.0 * s;
+            cx.g.disc(x + ang.cos() * rr, yy + ang.sin() * rr, 2.6 * s, if past { p.muted } else { p.active_bg }, 1.0);
+        }
         // The sphere: glow when on duty, shaded body, specular highlight.
         if duty {
             cx.g.disc(x, yy, r * 1.25, col, 0.18);
@@ -834,23 +914,58 @@ fn team(app: &App, cx: &mut Cx, vp: Rect) -> f32 {
     0.0
 }
 
-/// Right column: calendar grid, timers, sharing, templates, team channel.
+/// Right column: tabs for the week calendar, orders and the team channel.
 fn team_side(app: &App, cx: &mut Cx, r: Rect) {
+    let p = cx.pal;
+    cx.round(r.x, r.y, r.w, r.h, 14.0, p.surface, 1.0);
+    let x = r.x + 14.0;
+    let w = r.w - 28.0;
+    let mut tx = x;
+    for t in TeamTab::ALL {
+        tx += cx.small_button(tx, r.y + 12.0, t.name(), Action::SetTeamTab(t), app.ui.team_tab == t) + 5.0;
+    }
+    // Next order across the team — the chrono link, always visible.
+    if let Some(due) = app.next_order_due() {
+        let l = crate::clock::local(due);
+        let left = due.saturating_sub(app.now_unix());
+        let st = stackstr::fmt::<48>(format_args!("⏰ next {:02}:{:02} · in {}", l.hour, l.min, crate::clock::Dur(left)));
+        cx.text_t(FontSlot::Tiny, st.as_str(), x + w, r.y + 12.0, 22.0, p.active_bg, true);
+    }
+    let body = Rect { x, y: r.y + 44.0, w, h: r.h - 56.0 };
+    match app.ui.team_tab {
+        TeamTab::Calendar => team_calendar(app, cx, body),
+        TeamTab::Orders => team_orders(app, cx, body),
+        TeamTab::Channel => team_channel(app, cx, body),
+    }
+}
+
+/// Fires of an agent's orders in `[from, to)` → stack buffer.
+fn agent_fires(app: &App, agent: u32, from: u64, to: u64, out: &mut [u64; 256]) -> usize {
+    let mut n = 0;
+    for o in app.ws.orders.iter().filter(|o| o.agent == agent) {
+        let duty = |t: u64| app.ws.duty_at(agent, t);
+        n += orders::fires_between(o, from, to, &duty, &mut out[n..]);
+        if n >= out.len() {
+            break;
+        }
+    }
+    n
+}
+
+fn team_calendar(app: &App, cx: &mut Cx, r: Rect) {
     let s = cx.s;
     let p = cx.pal;
     let ws = &app.ws;
     let t = &app.local;
-    cx.round(r.x, r.y, r.w, r.h, 14.0, p.surface, 1.0);
-    let x = r.x + 14.0;
-    let w = r.w - 28.0;
-    let mut y = r.y + 12.0;
+    let (x, w) = (r.x, r.w);
+    let mut y = r.y;
     let Some(a) = app.agent_sel.and_then(|id| ws.agent(id)) else {
         cx.text(FontSlot::UiSmall, "Select an agent sphere to edit its calendar.", x, y, 20.0, p.muted);
         return;
     };
     let col = agent_color(a.color);
     cx.g.disc((x + 7.0) * s, (y + 11.0) * s, 6.0 * s, col, 1.0);
-    let head = stackstr::fmt::<96>(format_args!("{} · week calendar", a.name));
+    let head = stackstr::fmt::<96>(format_args!("{} · week", a.name));
     cx.text_t(FontSlot::UiBold, head.as_str(), x + 20.0, y, 22.0, p.text, false);
     let share = if a.share_calendar { "shared" } else { "private" };
     let bw = cx.measure(FontSlot::UiSmall, share) + 16.0;
@@ -861,7 +976,15 @@ fn team_side(app: &App, cx: &mut Cx, r: Rect) {
         bx += cx.small_button(bx, y, l, Action::SchedulePreset(i as u8), false) + 4.0;
     }
     y += 30.0;
-    // 7 × 24 grid; click toggles an hour. Team load (shared calendars) shown as dots.
+    // Order fires this week, to mark the grid.
+    let week0 = orders::midnight(app.now_unix()) - t.wday as u64 * 86_400;
+    let mut fires = [0u64; 256];
+    let nf = agent_fires(app, a.id, week0, week0 + 7 * 86_400 + 3600, &mut fires);
+    let mut marks = [0u32; 7];
+    for &f in &fires[..nf] {
+        let l = crate::clock::local(f);
+        marks[l.wday as usize % 7] |= 1 << l.hour;
+    }
     let label_w = 34.0;
     let cw = ((w - label_w) / 24.0).floor();
     let ch = 17.0;
@@ -876,8 +999,7 @@ fn team_side(app: &App, cx: &mut Cx, r: Rect) {
         for h in 0..24u8 {
             let cx0 = x + label_w + h as f32 * cw;
             let on = a.schedule[d as usize] & (1 << h) != 0;
-            let now_cell = d == t.wday && h == t.hour;
-            if now_cell {
+            if d == t.wday && h == t.hour {
                 cx.round(cx0 - 1.0, ry - 1.0, cw, ch + 2.0, 4.0, p.text, 1.0);
             }
             cx.round(cx0, ry, cw - 2.0, ch, 3.0, if on { col } else { p.text.mix(p.surface, 0.9) }, 1.0);
@@ -885,27 +1007,30 @@ fn team_side(app: &App, cx: &mut Cx, r: Rect) {
             if load > 0 {
                 cx.g.disc((cx0 + cw * 0.5 - 1.0) * s, (ry + ch * 0.5) * s, (1.5 + load.min(4) as f32 * 0.8) * s, p.text, 0.55);
             }
+            if marks[d as usize] & (1 << h) != 0 {
+                // An order fires in this hour.
+                cx.round(cx0 + 1.0, ry + ch - 5.0, cw - 4.0, 3.5, 1.5, p.active_bg, 1.0);
+            }
             cx.hit(cx0, ry, cw - 2.0, ch, Action::ToggleHour(d, h));
         }
     }
     y += 7.0 * (ch + 2.0) + 6.0;
-    cx.text(FontSlot::Tiny, "click hours to toggle · dots = other agents on shared calendars", x, y, 14.0, p.muted);
-    y += 22.0;
-    // Timers.
+    cx.text(FontSlot::Tiny, "click hours to toggle · dots = colleagues on shared calendars · bar = order fires", x, y, 14.0, p.muted);
+    y += 24.0;
+    // Chrono: manual timers.
     let mut bx = x;
     for (l, a2) in [("▶ 25 min", Action::TimerStart(1500)), ("▶ 50 min", Action::TimerStart(3000)), ("⏱ stopwatch", Action::TimerStart(0)), ("■", Action::TimerStop)] {
         bx += cx.small_button(bx, y, l, a2, false) + 4.0;
     }
     if let Some((el, rem)) = ws.timer_state(a.id, app.now_unix()) {
         let st = match rem {
-            Some(r) if r == 0 => stackstr::fmt::<48>(format_args!("⏰ done")),
+            Some(0) => stackstr::fmt::<48>(format_args!("⏰ done")),
             Some(r) => stackstr::fmt::<48>(format_args!("{} left", crate::clock::Dur(r))),
             None => stackstr::fmt::<48>(format_args!("{} elapsed", crate::clock::Dur(el))),
         };
         cx.text_t(FontSlot::UiSmall, st.as_str(), bx + 6.0, y, 22.0, p.active_bg, false);
     }
-    y += 30.0;
-    // Share space + template.
+    y += 32.0;
     cx.text(FontSlot::Tiny, "Share space (needs A) with:", x, y, 22.0, p.muted);
     let mut sx = x + 150.0;
     let mut order = [0u32; 128];
@@ -918,34 +1043,144 @@ fn team_side(app: &App, cx: &mut Cx, r: Rect) {
         }
         sx += cx.small_button(sx, y, name, Action::ShareSpace(oid), false) + 4.0;
     }
-    y += 26.0;
+    y += 28.0;
     cx.small_button(x, y, "Save as template", Action::SaveTemplate, false);
-    y += 34.0;
-    // Team channel.
+}
+
+fn team_orders(app: &App, cx: &mut Cx, r: Rect) {
+    let s = cx.s;
+    let p = cx.pal;
+    let ws = &app.ws;
+    let (x, w) = (r.x, r.w);
+    let mut y = r.y;
+    let Some(a) = app.agent_sel.and_then(|id| ws.agent(id)) else {
+        cx.text(FontSlot::UiSmall, "Select an agent sphere to give it orders.", x, y, 20.0, p.muted);
+        return;
+    };
+    let col = agent_color(a.color);
+    cx.g.disc((x + 7.0) * s, (y + 11.0) * s, 6.0 * s, col, 1.0);
+    let head = stackstr::fmt::<96>(format_args!("Order for {}", a.name));
+    cx.text_t(FontSlot::UiBold, head.as_str(), x + 20.0, y, 22.0, p.text, false);
+    y += 28.0;
+    let u = &app.ui;
+    cx.input(app, x, y, w - 70.0, crate::app::Field::OrderText, "e.g. “index docs every 15 min during work hours for 2 weeks”", false);
+    cx.button(x + w - 64.0, y, "+ Add", Action::AddOrder, false);
+    y += 36.0;
+    // Frequency chips (plain language in the text wins over chips).
+    let chip_row = |cx: &mut Cx, y: f32, label: &str| {
+        cx.text(FontSlot::Tiny, label, x, y, 22.0, p.muted);
+    };
+    chip_row(cx, y, "every");
+    let mut bx = x + 52.0;
+    for (i, l) in ORDER_FREQS.iter().enumerate() {
+        bx += cx.small_button(bx, y, l, Action::OrderFreq(i as u8), u.order_freq == i as u8) + 4.0;
+    }
+    y += 28.0;
+    chip_row(cx, y, "at");
+    let mut bx = x + 52.0;
+    bx += cx.small_button(bx, y, "−1h", Action::OrderTime(-60), false) + 3.0;
+    bx += cx.small_button(bx, y, "−15", Action::OrderTime(-15), false) + 6.0;
+    let tm = stackstr::fmt::<8>(format_args!("{:02}:{:02}", u.order_minute / 60, u.order_minute % 60));
+    bx += cx.text_t(FontSlot::UiBold, tm.as_str(), bx, y, 22.0, p.text, false) + 6.0;
+    bx += cx.small_button(bx, y, "+15", Action::OrderTime(15), false) + 3.0;
+    cx.small_button(bx, y, "+1h", Action::OrderTime(60), false);
+    y += 28.0;
+    chip_row(cx, y, "for");
+    let mut bx = x + 52.0;
+    for (i, l) in ORDER_PERIODS.iter().enumerate() {
+        bx += cx.small_button(bx, y, l, Action::OrderPeriod(i as u8), u.order_period == i as u8) + 4.0;
+    }
+    bx += 8.0;
+    cx.small_button(bx, y, "on duty only", Action::OrderDuty, u.order_duty);
+    y += 28.0;
+    chip_row(cx, y, "then");
+    let mut bx = x + 52.0;
+    for act in OrderAction::ALL {
+        bx += cx.small_button(bx, y, act.name(), Action::OrderAct(act), u.order_action == act) + 4.0;
+    }
+    y += 28.0;
+    chip_row(cx, y, "chrono");
+    let mut bx = x + 52.0;
+    for (l, secs) in [("no timer", 0u32), ("25m box", 1500), ("50m box", 3000)] {
+        bx += cx.small_button(bx, y, l, Action::OrderBox(secs), u.order_box == secs) + 4.0;
+    }
+    y += 30.0;
+    // Live preview of what will be scheduled.
+    if let Some(o) = &app.order_pv {
+        let duty = |t: u64| ws.duty_at(o.agent, t);
+        let next = orders::next_after(o, 0, &duty);
+        let pv = match next {
+            Some(n) => {
+                let l = crate::clock::local(n);
+                stackstr::fmt::<160>(format_args!("→ {} · {} · first {} {:02}:{:02}", orders::Describe(o), o.action.name(), crate::clock::DAYS[l.wday as usize], l.hour, l.min))
+            }
+            None => stackstr::fmt::<160>(format_args!("→ {} · never fires in this period", orders::Describe(o))),
+        };
+        cx.text_t(FontSlot::UiSmall, pv.as_str(), x, y, 20.0, if next.is_some() { p.active_bg } else { p.danger }, false);
+    }
+    y += 30.0;
     cx.hairline(x, y - 6.0, w, 0.0, p.text.mix(p.surface, 0.8));
+    // Existing orders for this agent.
+    let mut any = false;
+    for o in ws.orders.iter().filter(|o| o.agent == a.id) {
+        if y > r.y + r.h - 30.0 {
+            break;
+        }
+        any = true;
+        let duty = |t: u64| ws.duty_at(o.agent, t);
+        let next = orders::next_fire(o, &duty);
+        let state = match (o.paused, next) {
+            (true, _) => stackstr::fmt::<48>(format_args!("paused · {}×", o.fires)),
+            (false, Some(n)) => {
+                let l = crate::clock::local(n);
+                stackstr::fmt::<48>(format_args!("next {} {:02}:{:02} · {}×", crate::clock::DAYS[l.wday as usize], l.hour, l.min, o.fires))
+            }
+            (false, None) => stackstr::fmt::<48>(format_args!("done · {}×", o.fires)),
+        };
+        cx.text_fit(FontSlot::UiSmall, &o.text, x, y, 20.0, if o.paused { p.muted } else { p.text }, w - 150.0);
+        let mut bx = x + w - 104.0;
+        bx += cx.small_button(bx, y - 1.0, "▶", Action::FireOrder(o.id), false) + 3.0;
+        bx += cx.small_button(bx, y - 1.0, if o.paused { "resume" } else { "⏸" }, Action::PauseOrder(o.id), o.paused) + 3.0;
+        cx.small_button(bx, y - 1.0, "✕", Action::DeleteOrder(o.id), false);
+        let d = stackstr::fmt::<128>(format_args!("{} · {} · {}", orders::Describe(o), o.action.name(), state));
+        cx.text_t(FontSlot::Tiny, d.as_str(), x, y + 19.0, 16.0, p.muted, false);
+        y += 42.0;
+    }
+    if !any {
+        cx.text(FontSlot::Tiny, "No orders yet. Type one above or pick chips, then “+ Add”.", x, y, 18.0, p.muted);
+    }
+}
+
+fn team_channel(app: &App, cx: &mut Cx, r: Rect) {
+    let p = cx.pal;
+    let ws = &app.ws;
+    let (x, w) = (r.x, r.w);
+    let y = r.y;
     let title = stackstr::fmt::<64>(format_args!("Team channel · {}", ws.org.name()));
     cx.text_t(FontSlot::UiBold, title.as_str(), x, y, 22.0, p.text, false);
-    y += 26.0;
-    let input_y = r.y + r.h - 12.0 - BTN_H;
+    let top = y + 28.0;
+    let input_y = r.y + r.h - BTN_H;
     let pick_y = input_y - 52.0;
-    let lines_avail = ((pick_y - y - 6.0) / 19.0).max(0.0) as usize;
+    let lines_avail = ((pick_y - top - 6.0) / 19.0).max(0.0) as usize;
     let name = |id: u32| if id == 0 { "You" } else { ws.agent(id).map_or("?", |a| a.name.as_str()) };
     let shown = ws.messages.len().min(lines_avail);
     for (k, m) in ws.messages[ws.messages.len() - shown..].iter().enumerate() {
-        let ly = y + k as f32 * 19.0;
+        let ly = top + k as f32 * 19.0;
         let c = if m.from == 0 { p.text } else { ws.agent(m.from).map_or(p.text, |a| agent_color(a.color)) };
-        let head = stackstr::fmt::<64>(format_args!("{} → {}:", name(m.from), if m.to == 0 { "all" } else { name(m.to) }));
+        let l = crate::clock::local(m.ts);
+        let head = stackstr::fmt::<80>(format_args!("{:02}:{:02} {} → {}:", l.hour, l.min, name(m.from), if m.to == 0 { "all" } else { name(m.to) }));
         let hw = cx.text_t(FontSlot::Tiny, head.as_str(), x, ly, 19.0, c, false);
         cx.text_fit(FontSlot::Tiny, &m.text, x + hw + 6.0, ly, 19.0, p.text, w - hw - 6.0);
     }
     if ws.messages.is_empty() {
-        cx.text(FontSlot::Tiny, "No messages yet. Pick who speaks and to whom, then type.", x, y, 19.0, p.muted);
+        cx.text(FontSlot::Tiny, "No messages yet. Pick who speaks and to whom, then type.", x, top, 19.0, p.muted);
     }
-    // Speaker / recipient pickers.
+    let mut order = [0u32; 128];
+    let n = ws.ordered_into(&mut order);
     let mut px = x;
     px += cx.text(FontSlot::Tiny, "as", px, pick_y, 22.0, p.muted) + 6.0;
     px += cx.small_button(px, pick_y, "You", Action::SpeakAs(0), app.ui.speak_as == 0) + 3.0;
-    for &oid in order[..n].iter().take(5) {
+    for &oid in order[..n].iter().take(6) {
         let nm = name(oid);
         let bw = cx.measure(FontSlot::UiSmall, nm).min(80.0) + 16.0;
         if px + bw > x + w {
@@ -957,7 +1192,7 @@ fn team_side(app: &App, cx: &mut Cx, r: Rect) {
     let mut px = x;
     px += cx.text(FontSlot::Tiny, "to", px, ty, 22.0, p.muted) + 6.0;
     px += cx.small_button(px, ty, "All", Action::MessageTo(0), app.ui.msg_to == 0) + 3.0;
-    for &oid in order[..n].iter().take(5) {
+    for &oid in order[..n].iter().take(6) {
         let nm = name(oid);
         let bw = cx.measure(FontSlot::UiSmall, nm).min(80.0) + 16.0;
         if px + bw > x + w {
