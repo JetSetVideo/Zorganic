@@ -83,7 +83,7 @@ macOS 14.6.1, French AZERTY keyboard.
 | Unit tests | 60/60 |
 | Gauntlet (6 integration suites) | 6/6, debug and release |
 | Warnings | 0 |
-| Crates | 0 (`Cargo.lock` lists only `maxnager`) |
+| Crates | 0 (`Cargo.lock` lists only `zorganic`) |
 | Steady-state allocations | 0 in every view and panel |
 | 3-Click Law (BFS over view × panel × tab) | **1 click:** select, navigate, search, every view, inspector operations, assign agent. **2 clicks:** tabs, rights, agent creation, set operators. **3 clicks:** Regenerate / Copy Secret_ID, Rebind, Export harness, AI provider, keyboard preset, Rescan |
 

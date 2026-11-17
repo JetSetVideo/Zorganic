@@ -7,14 +7,14 @@
 //! proven by breadth-first search over every reachable UI state.
 #![cfg(target_os = "macos")]
 
-use maxnager::alloc_count::thread_allocations;
-use maxnager::app::{Action, AgentTab, App, Panel, Tab, View};
-use maxnager::config::Paths;
-use maxnager::fsindex::Category;
-use maxnager::platform::macos::gfx::Gfx;
-use maxnager::query::SetOp;
-use maxnager::render;
-use maxnager::sysinfo::SystemSpecs;
+use zorganic::alloc_count::thread_allocations;
+use zorganic::app::{Action, AgentTab, App, Panel, Tab, View};
+use zorganic::config::Paths;
+use zorganic::fsindex::Category;
+use zorganic::platform::macos::gfx::Gfx;
+use zorganic::query::SetOp;
+use zorganic::render;
+use zorganic::sysinfo::SystemSpecs;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -26,7 +26,7 @@ const S: f32 = 2.0;
 
 fn tmp(tag: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
-    std::env::temp_dir().join(format!("maxnager-gauntlet-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    std::env::temp_dir().join(format!("zorganic-gauntlet-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
 /// Fixture storage: a small project plus a wide folder of `wide` files.
@@ -153,7 +153,7 @@ fn gauntlet_every_view_and_panel_is_allocation_free() {
     app.ui.panel = Panel::None;
     app.ui.order_draft = "index docs every 15 min".into();
     app.dispatch(Action::AddOrder);
-    for t in maxnager::app::TeamTab::ALL {
+    for t in zorganic::app::TeamTab::ALL {
         app.ui.team_tab = t;
         render::frame(&mut app, &mut g);
         render::frame(&mut app, &mut g);
@@ -172,8 +172,8 @@ fn gauntlet_three_click_law() {
     let (mut app, mut g, root) = boot("bfs", 0);
     app.cd("src");
     app.dispatch(Action::Select(app.items[0])); // a selection exposes the inspector
-    type State = (View, Panel, Tab, AgentTab, maxnager::app::TeamTab);
-    let start: State = (View::Carousel, Panel::None, Tab::General, AgentTab::Agents, maxnager::app::TeamTab::Calendar);
+    type State = (View, Panel, Tab, AgentTab, zorganic::app::TeamTab);
+    let start: State = (View::Carousel, Panel::None, Tab::General, AgentTab::Agents, zorganic::app::TeamTab::Calendar);
     let mut depth: HashMap<String, u32> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut queue = VecDeque::from([(start, 0u32)]);
@@ -278,8 +278,8 @@ fn gauntlet_mouse_only_navigation() {
     assert_eq!(app.cwd, storage);
     assert_eq!(app.selected, Some(media), "back restores the selection");
     // Breadcrumb: jump to the virtual root.
-    click(&mut app, &mut g, Action::NavTo(maxnager::fsindex::ROOT));
-    assert_eq!(app.cwd, maxnager::fsindex::ROOT);
+    click(&mut app, &mut g, Action::NavTo(zorganic::fsindex::ROOT));
+    assert_eq!(app.cwd, zorganic::fsindex::ROOT);
 
     // Globe: dragging empty space orbits the camera, the wheel zooms.
     app.cd(".");
@@ -340,15 +340,15 @@ fn gauntlet_search_sets_and_agents_by_cursor() {
     click(&mut app, &mut g, Action::TogglePanel(Panel::Agents));
     click(&mut app, &mut g, Action::SubagentNew);
     let sub = app.agent_sel.unwrap();
-    click(&mut app, &mut g, Action::AgentRight(sub, maxnager::agents::X));
-    assert_eq!(app.ws.effective_rights(sub) & maxnager::agents::X, maxnager::agents::X);
+    click(&mut app, &mut g, Action::AgentRight(sub, zorganic::agents::X));
+    assert_eq!(app.ws.effective_rights(sub) & zorganic::agents::X, zorganic::agents::X);
     app.selected = Some(src);
     app.ui.panel = Panel::None;
     render::frame(&mut app, &mut g);
     click(&mut app, &mut g, Action::AssignAgent(sub));
     assert_eq!(app.ws.territory(sub).len(), 1);
     app.dispatch(Action::LaunchAgent(sub));
-    assert!(matches!(app.effects.last(), Some(maxnager::app::Effect::Launch(p, c)) if p.ends_with("src") && c == "claude"));
+    assert!(matches!(app.effects.last(), Some(zorganic::app::Effect::Launch(p, c)) if p.ends_with("src") && c == "claude"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -423,19 +423,19 @@ fn gauntlet_globe_dive_and_team_enforcement_by_cursor() {
     click(&mut app, &mut g, Action::FromTemplate(0)); // Reader under Coder
     let reader = app.agent_sel.unwrap();
     assert_eq!(app.ws.agent(reader).unwrap().parent, Some(coder));
-    click(&mut app, &mut g, Action::SetTeamTab(maxnager::app::TeamTab::Channel));
+    click(&mut app, &mut g, Action::SetTeamTab(zorganic::app::TeamTab::Channel));
     click(&mut app, &mut g, Action::SpeakAs(reader));
     click(&mut app, &mut g, Action::MessageTo(lead));
     app.on_text("status?");
     click(&mut app, &mut g, Action::SendMessage);
     assert!(app.ws.messages.is_empty(), "chain of command enforced");
     assert_eq!(app.ui.msg_draft, "status?", "a refused draft is kept");
-    click(&mut app, &mut g, Action::SetOrg(maxnager::agents::Org::Flat));
+    click(&mut app, &mut g, Action::SetOrg(zorganic::agents::Org::Flat));
     click(&mut app, &mut g, Action::SendMessage);
     assert_eq!(app.ws.messages.len(), 1, "flat team: open floor");
     // Calendar: clicking an hour cell toggles it.
     click(&mut app, &mut g, Action::AgentSelect(coder));
-    click(&mut app, &mut g, Action::SetTeamTab(maxnager::app::TeamTab::Calendar));
+    click(&mut app, &mut g, Action::SetTeamTab(zorganic::app::TeamTab::Calendar));
     let before = app.ws.agent(coder).unwrap().schedule[2];
     click(&mut app, &mut g, Action::ToggleHour(2, 20));
     assert_eq!(app.ws.agent(coder).unwrap().schedule[2], before ^ (1 << 20));
@@ -447,15 +447,15 @@ fn gauntlet_globe_dive_and_team_enforcement_by_cursor() {
 
 #[test]
 fn gauntlet_orders_by_cursor_and_rights_at_fire_time() {
-    use maxnager::app::TeamTab;
-    use maxnager::orders::{OrderAction, Recur};
+    use zorganic::app::TeamTab;
+    use zorganic::orders::{OrderAction, Recur};
     let (mut app, mut g, root) = boot("orders", 0);
     click(&mut app, &mut g, Action::SetView(View::Team));
     let lead = app.ws.agents[0].id;
     click(&mut app, &mut g, Action::AgentSelect(lead));
     click(&mut app, &mut g, Action::SetTeamTab(TeamTab::Orders));
     // Plain language + chips → a scheduled order with a time-box.
-    click(&mut app, &mut g, Action::Focus(maxnager::app::Field::OrderText));
+    click(&mut app, &mut g, Action::Focus(zorganic::app::Field::OrderText));
     app.on_text("refactor src weekdays at 9:30");
     click(&mut app, &mut g, Action::OrderAct(OrderAction::Launch));
     click(&mut app, &mut g, Action::OrderBox(1500));
@@ -476,7 +476,7 @@ fn gauntlet_orders_by_cursor_and_rights_at_fire_time() {
     let p = app.path_string(src).unwrap();
     app.ws.toggle_assignment(&p, lead);
     app.dispatch(Action::FireOrder(o.id));
-    assert!(matches!(app.effects.last(), Some(maxnager::app::Effect::Launch(d, c)) if d.ends_with("src") && c.contains("'refactor src weekdays at 9:30'")));
+    assert!(matches!(app.effects.last(), Some(zorganic::app::Effect::Launch(d, c)) if d.ends_with("src") && c.contains("'refactor src weekdays at 9:30'")));
     // Pause stops scheduling; the clock fires due orders by itself.
     click(&mut app, &mut g, Action::PauseOrder(o.id));
     assert!(app.next_order_due().is_none());

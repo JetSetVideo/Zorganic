@@ -1,4 +1,4 @@
-# Maxnager — Rust-SpatialFS
+# Zorganic — Rust-SpatialFS
 
 A zero-dependency spatial workspace organizer for macOS, written in pure Rust.
 The plan follows Gall's Law: first a minimal, crash-free core, then layout
@@ -17,19 +17,22 @@ shared skills, territories, `harness.json`).
 ## Run
 
 ```sh
-cargo run --release                 # open the window
-./scripts/bundle.sh && open dist/Maxnager.app
-cargo test --release                # 73 unit tests + 8 Gauntlet suites
+cargo run --release                 # open the Zorganic window (everything in one app)
+./scripts/bundle.sh && open dist/Zorganic.app
+cargo test --release                # 104 unit tests + 8 Gauntlet suites + 7 core tests
 ```
 
 | Mode | Command |
 |---|---|
-| Hardware profile + config | `maxnager --specs` |
-| Offscreen frame + perf report | `maxnager --root DIR --snapshot out.png --script "cd:src;act:View=globe;drag:300,600,500,600"` |
-| Real-window frame | `maxnager --gui-snapshot out.png --script "type:hello" --exit-after-ms 1500` |
+| Hardware profile + config | `zorganic --specs` |
+| Offscreen frame + perf report | `zorganic --root DIR --snapshot out.png --script "cd:src;act:View=globe;drag:300,600,500,600"` |
+| Real-window frame | `zorganic --gui-snapshot out.png --script "type:hello" --exit-after-ms 1500` |
+| Same app in a browser | `zorganic --serve --open` → http://127.0.0.1:7171 (loopback; attaches if the app already runs; [Phase 4](docs/PHASE4_UNIFIED_APP.md)) |
+| Classic window only | `zorganic --classic` |
+| Secret-shield hook | `sh scripts/install-hooks.sh` |
 
-Data lives in `~/Library/Application Support/Maxnager/`, or in
-`$MAXNAGER_HOME` / `--home DIR` if set. It holds `config.json` (0600) and
+Data lives in `~/Library/Application Support/Zorganic/`, or in
+`$ZORGANIC_HOME` / `--home DIR` if set. It holds `config.json` (0600) and
 `document.txt`. Snapshot and scripted runs only read from disk; they never
 write.
 
@@ -77,6 +80,12 @@ spacing, ⌘à to reset. Every shortcut can be rebound.
 ```
 src/
   main.rs              CLI modes
+  serve.rs             the core: one state for every view (window or --serve), JSON API
+  graph.rs             users/teams/agents/devices/software/services/projects/storages, rights + proofs
+  mesh.rs              15-persona roster, who/to/what/where/when/how/why events, mesh.jsonl
+  flow.rs              swarm pipelines: real steps, hand-offs with reasons, rights-gated
+  procs.rs proxy.rs    project dev servers; preview proxy that injects the inspector
+  http.rs              HTTP/1.1 parsing, Host/token guards, CSP responses, base64
   app.rs               platform-agnostic state machine (Action/Key/Text → state, Effects)
   fsindex.rs           storage discovery, index arena, parallel read_dir worker pool
   query.rs             offline search language, natural-language hints, set algebra
@@ -95,8 +104,11 @@ src/
   headless.rs          offscreen frames, benchmark, screenshots
   script.rs            simulated input language for the visual Gauntlet
   json.rs crypto.rs png.rs stackstr.rs alloc_count.rs   in-house primitives
-  platform/macos/      HAL: ffi.rs · gfx.rs (framebuffer, polygons, sprites, CoreText) · window.rs (loop, mouse, IME) · shell.rs (open/Terminal)
+  platform/macos/      HAL: ffi.rs · gfx.rs (framebuffer, polygons, sprites, CoreText) · window.rs (classic loop) · webview.rs (the unified window) · shell.rs
+web/                   the UI (core, control, swarm, graph, studio, views, boot + inspector), compiled in
+docs/DESIGN.md         design system: tokens, per-user variants, depth, W-grammar, motion
 tests/gauntlet.rs      double-agent verification, automated
+tests/serve.rs         core: guards, graph + rights, swarm pipeline, visual prompts, streamed native views
 docs/                  Phase 1 execution plan, Gauntlet record, frames
 ```
 

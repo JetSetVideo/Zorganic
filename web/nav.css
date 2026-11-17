@@ -1,0 +1,180 @@
+/* nav.css: mouse + trackpad navigation (pan/zoom), the floor's sub-agents,
+   the Flow (who → whom) tab, the graph viewport + minimap, and matrix
+   crosshairs. CSS variables only; colour meanings follow docs/DESIGN.md
+   (selection and highlight are neutral --fg; cyan only for live/running). */
+
+/* ───────────── pan/zoom surfaces (Z.panzoom adds .pz) ───────────── */
+.pz { cursor: grab; touch-action: none; overscroll-behavior: contain; }
+.pz.pz-space, .pz.pz-dragging, .pz.pz-dragging * { cursor: grabbing !important; }
+.pz.pz-dragging { user-select: none; -webkit-user-select: none; }
+.pz .persona-node, .pz .sub-node, .pz .gnode, .pz .fcell.has { cursor: pointer; }
+.pz .zoom-ctl, .pz .gmini { cursor: default; }
+
+/* Z.zoomControl: div.zoom-ctl > button.zc + span.zc-pct */
+.zoom-ctl {
+  position: absolute; right: var(--s2); bottom: var(--s2); z-index: 5;
+  display: flex; align-items: center; gap: 2px; padding: 3px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  box-shadow: 0 4px 14px var(--sh-dark), inset 0 1px 0 var(--sh-light);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  user-select: none; -webkit-user-select: none;
+}
+.zoom-ctl:hover { border-color: var(--fg3); }
+.zoom-ctl .zc {
+  width: 26px; height: 26px; padding: 0; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 999px; background: transparent;
+  color: var(--fg2); font: 600 14px/1 var(--font); cursor: pointer;
+  transition: background-color .12s var(--ease), border-color .12s var(--ease), color .12s var(--ease), transform .12s var(--ease);
+}
+.zoom-ctl .zc:hover { background: var(--plane); border-color: var(--fg3); color: var(--fg); }
+.zoom-ctl .zc:active { transform: translateY(1px); background: var(--well); }
+.zoom-ctl .zc:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+.zoom-ctl .zc-pct { min-width: 40px; text-align: center; font: 600 10.5px var(--mono); color: var(--fg2); font-variant-numeric: tabular-nums; }
+
+/* ───────────── swarm floor ───────────── */
+.floor-host.floor-nav { position: relative; overflow: hidden; }
+.persona-node:focus, .sub-node:focus { outline: none; }
+.persona-node:focus-visible .p-ring { stroke: var(--fg); stroke-dasharray: 4 3; }
+.persona-node.peer .p-ring { stroke: var(--fg2); }
+.persona-node.me .p-ring { stroke: var(--fg); }
+.floor.hl .persona-node.dim, .floor.hl .sub-node.dim { opacity: .28; }
+.persona-node, .sub-node { transition: opacity .15s var(--ease); }
+.floor.hl .edges { opacity: .18; }
+.floor.hl .sub-links { opacity: .5; }
+.hub.peer .hub-ring:not(.live) { stroke: var(--fg2); }
+
+/* hover / focus: every edge of one agent */
+.edge.hot { fill: none; stroke: var(--fg); stroke-opacity: .9; }
+.edge.hot.in { stroke: var(--fg2); stroke-dasharray: 6 4; }
+.hot-n { fill: var(--fg); font: 700 10px var(--mono); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+
+/* model badge under each name */
+.m-badge.empty { display: none; }
+.mb-bg { fill: var(--well); stroke: var(--line); stroke-width: 1; }
+.mb-t { fill: var(--fg3); font: 600 8.5px var(--mono); }
+.m-badge.assigned .mb-bg { stroke: var(--fg3); }
+.m-badge.assigned .mb-t { fill: var(--fg2); }
+.m-badge.cmd .mb-t { font-style: italic; }
+.p-state { font-size: 10px; }
+
+/* sub-agents (native crew): smaller hexagons on thin tree connectors */
+.crew-orbit { fill: none; stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 6; }
+.crew-label { fill: var(--fg3); font: 700 8.5px var(--font); letter-spacing: .14em; }
+.sub-link { stroke: var(--fg3); stroke-width: 1; opacity: .75; }
+.sub-link.root { stroke-dasharray: 2 4; opacity: .5; }
+.sub-node { cursor: pointer; }
+.sub-node .glyph { color: var(--fg); }
+.s-ring { fill: var(--plane); stroke: var(--line); stroke-width: 1.2; transition: stroke .12s var(--ease); }
+.sub-node:hover .s-ring { stroke: var(--fg3); }
+.sub-node.peer .s-ring { stroke: var(--fg2); }
+.sub-node.focus .s-ring, .sub-node.me .s-ring { stroke: var(--fg); stroke-width: 2; }
+.sub-node:focus-visible .s-ring { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 3 2; }
+.sub-node.working .s-ring { stroke: var(--cyan); stroke-width: 2; stroke-dasharray: 8 5; animation: spin 1.6s linear infinite; transform-origin: center; transform-box: fill-box; }
+.s-name { fill: var(--fg2); font: 600 9.5px var(--font); }
+.sub-node:hover .s-name, .sub-node.me .s-name, .sub-node.focus .s-name { fill: var(--fg); }
+
+/* ───────────── swarm › details: pair filter ───────────── */
+.pair-filter { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-color: var(--fg2); }
+
+/* ───────────── swarm › flow ───────────── */
+.flow { display: grid; gap: var(--s3); align-content: start; }
+.fsums { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: stretch; }
+.fsum { flex: 1 1 170px; padding: var(--s2) var(--s3); display: grid; gap: 3px; align-content: start; }
+.fsum.none { opacity: .55; }
+.fsum-n { font-size: 20px; font-weight: 700; color: var(--fg); }
+.fsum-top { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.fpair { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.farrow { align-self: center; color: var(--fg3); font-size: 18px; }
+.fcols { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--s2); align-items: start; }
+.fcol { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.frole { display: flex; align-items: center; gap: 6px; padding: 4px 8px; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; transition: border-color .12s var(--ease), transform .12s var(--ease); }
+.frole:hover { border-color: var(--fg3); }
+.frole:active { transform: translateY(1px); }
+.frole:focus-visible, .fchan:focus-visible, .fcell.has:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+.fbar { flex: none; width: 54px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--well); }
+.fbar i { display: block; height: 100%; background: var(--fg2); }
+.flow-main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: var(--s3); align-items: start; }
+@media (max-width: 1250px) { .flow-main { grid-template-columns: minmax(0, 1fr); } .fcols { grid-template-columns: minmax(0, 1fr); } .fcols .farrow { display: none; } }
+.fsec { display: grid; gap: var(--s2); min-width: 0; }
+
+.flow-vp { position: relative; overflow: auto; border-radius: var(--r2); padding: var(--s2); }
+.flow-vp.big { overflow: hidden; padding: 0; height: min(62vh, 640px); }
+.flow-world { transform-origin: 0 0; width: max-content; }
+.flow-vp.big .flow-world { padding: var(--s2); }
+
+.fmatrix { border-collapse: separate; border-spacing: 2px; font-size: var(--fs-s); }
+.fmatrix th.corner { text-align: left; vertical-align: bottom; font: 700 9.5px var(--font); letter-spacing: .1em; color: var(--fg3); padding: 0 8px 4px 0; }
+.fmatrix th.vert { height: 104px; vertical-align: bottom; padding: 0 2px 4px; }
+.fmatrix th.vert .glyph { display: block; margin: 0 auto 3px; }
+.fmatrix th.vert span { writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; color: var(--fg2); font-weight: 600; }
+.fmatrix th.rowh { text-align: left; white-space: nowrap; padding: 0 8px 0 2px; }
+.fmatrix .tot { color: var(--fg3); font: 600 10px var(--mono); text-align: center; padding: 0 4px; letter-spacing: .06em; }
+.fcell { position: relative; min-width: 34px; height: 30px; padding: 2px 3px 6px; text-align: center; border: 1px solid transparent; border-radius: 4px; }
+.fcell.none { background: color-mix(in srgb, var(--line) 22%, transparent); }
+.fcell.has { background: var(--card); border-color: var(--line); cursor: pointer; transition: border-color .12s var(--ease); }
+.fcell.has::before { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--fg); opacity: calc(.04 + var(--i, 0) * .36); pointer-events: none; }
+.fcell.has:hover { border-color: var(--fg2); }
+.fcell.self { border-style: dashed; }
+.fc-n { position: relative; font-weight: 700; color: var(--fg); }
+.fcell .mix { position: absolute; left: 3px; right: 3px; bottom: 2px; }
+
+/* status mix: same meanings as the status chips */
+.mix { display: flex; height: 3px; border-radius: 2px; overflow: hidden; background: var(--well); }
+.mx { display: block; height: 100%; }
+.mx-ok { background: var(--emerald); }
+.mx-start, .mx-running { background: var(--cyan); }
+.mx-warn, .mx-denied { background: var(--amber); }
+.mx-error { background: var(--red); }
+.mx-info, .mx-pending, .mx-skipped, .mx-queued, .mx-cancelled { background: var(--fg3); }
+
+.fchans { display: grid; gap: 6px; align-content: start; max-height: min(62vh, 640px); overflow: auto; }
+.fchan { padding: var(--s2); display: grid; gap: 4px; cursor: pointer; transition: border-color .12s var(--ease), transform .12s var(--ease); }
+.fchan:hover { border-color: var(--fg3); }
+.fchan:active { transform: translateY(1px); }
+.fchan .w-row.why .wv { font-style: italic; color: var(--fg2); }
+
+/* ───────────── crosshair (flow matrix + rights matrix) ───────────── */
+.xh .xh-row, .xh .xh-col { background-color: color-mix(in srgb, var(--fg) 7%, transparent); }
+.xh th.xh-row, .xh th.xh-col { background-color: color-mix(in srgb, var(--fg) 9%, var(--plane)); color: var(--fg); }
+.xh th.xh-col span, .xh th.xh-row .actor-name { color: var(--fg); }
+.xh .xh-cell { outline: 1px solid var(--fg2); outline-offset: -1px; }
+
+/* ───────────── graph › map viewport ───────────── */
+.gmain:has(> .gmap) { overflow: hidden; }
+.gmap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.gvp {
+  position: relative; flex: 1; min-height: 360px; overflow: hidden; border-radius: var(--r2);
+  background-color: var(--well);
+  background-image: radial-gradient(color-mix(in srgb, var(--fg) 7%, transparent) 1px, transparent 1.5px);
+  background-size: 22px 22px;
+  box-shadow: inset 2px 2px 6px var(--sh-dark), inset -1px -1px 0 var(--sh-light);
+}
+.gworld { transform-origin: 0 0; width: max-content; }
+.gvp.nopz { overflow: auto; } /* panzoom.js not loaded: fall back to scrolling */
+.gworld .gboard { grid-template-columns: repeat(8, 176px); width: max-content; }
+.gmini {
+  position: absolute; left: var(--s2); bottom: var(--s2); z-index: 4; display: block;
+  background: color-mix(in srgb, var(--plane) 92%, transparent); border: 1px solid var(--line); border-radius: var(--r1);
+  box-shadow: 0 4px 14px var(--sh-dark); cursor: crosshair;
+}
+.gmini:hover { border-color: var(--fg3); }
+.mini-n { fill: var(--fg3); opacity: .5; }
+.mini-n.linked { fill: var(--fg2); opacity: .9; }
+.mini-n.sel { fill: var(--fg); opacity: 1; }
+.mini-view { fill: color-mix(in srgb, var(--fg) 8%, transparent); stroke: var(--fg); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.gnode:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+
+/* ───────────── graph › rights: sticky headers ───────────── */
+.grights { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--s2); height: 100%; min-height: 0; }
+.rscroll { overflow: auto; min-height: 220px; }
+.rmatrix tr.rhead th { position: sticky; top: 0; z-index: 2; background: var(--plane); box-shadow: 0 1px 0 var(--line); }
+.rmatrix tr.rhead th.corner { left: 0; z-index: 3; }
+.rmatrix th.rowh { z-index: 1; }
+.rcell:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+.grights .explain { max-height: 32vh; overflow: auto; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sub-node.working .s-ring { animation: none; }
+  .persona-node, .sub-node, .zoom-ctl .zc, .frole, .fchan { transition: none; }
+}

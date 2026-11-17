@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
-pub const KEYCHAIN_SERVICE: &str = "com.maxnager.ai";
+pub const KEYCHAIN_SERVICE: &str = "com.zorganic.ai";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Provider {
@@ -186,7 +186,7 @@ fn best_line(text: &str, terms: &[String]) -> (u32, String) {
     (best.1, t)
 }
 
-const SYSTEM: &str = "You are the search assistant inside Maxnager, a spatial file manager. Answer using only the provided file snippets; cite file paths. Be concise.";
+const SYSTEM: &str = "You are the search assistant inside Zorganic, a spatial file manager. Answer using only the provided file snippets; cite file paths. Be concise.";
 
 fn prompt(query: &str, ctx: &[Snippet]) -> String {
     let mut p = format!("Question: {query}\n\nRetrieved context:\n");
@@ -327,7 +327,7 @@ fn curl_quote(s: &str) -> String {
 
 /// POST JSON via the system curl. The secret header goes through stdin.
 pub fn http_post(url: &str, headers: &[(String, String)], secret: Option<String>, body: &str, timeout_s: u32) -> Result<String, String> {
-    let tmp = std::env::temp_dir().join(format!("maxnager-req-{}-{}.json", std::process::id(), crate::config::unix_now()));
+    let tmp = std::env::temp_dir().join(format!("zorganic-req-{}-{}.json", std::process::id(), crate::config::unix_now()));
     {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);

@@ -6,7 +6,7 @@
 //! Idle CPU is therefore ~0%. Painting happens in the view's `drawRect:`
 //! (also invoked by AppKit during live resize) by blitting our framebuffer.
 //!
-//! A custom NSView subclass ("MaxnagerView") is registered at runtime and
+//! A custom NSView subclass ("ZorganicView") is registered at runtime and
 //! adopts NSTextInputClient so dead keys and IMEs work (é, ñ, 日本語).
 
 use super::ffi::*;
@@ -265,8 +265,8 @@ impl Runtime {
                 if let Some(path) = self.opts.snapshot.take() {
                     render::frame(&mut self.app, &mut self.gfx);
                     match png::write_argb(&path, self.gfx.pixels(), self.gfx.width(), self.gfx.height()) {
-                        Ok(()) => eprintln!("maxnager: window frame written to {}", path.display()),
-                        Err(e) => eprintln!("maxnager: snapshot failed: {e}"),
+                        Ok(()) => eprintln!("zorganic: window frame written to {}", path.display()),
+                        Err(e) => eprintln!("zorganic: snapshot failed: {e}"),
                     }
                 }
                 self.quit = true;
@@ -377,11 +377,11 @@ extern "C" fn char_index_for_point(_this: Id, _cmd: Sel, _p: NSPoint) -> usize {
 }
 
 unsafe fn register_view_class() -> Id {
-    let existing = cls(c"MaxnagerView");
+    let existing = cls(c"ZorganicView");
     if !existing.is_null() {
         return existing;
     }
-    let c = objc_allocateClassPair(cls(c"NSView"), c"MaxnagerView".as_ptr(), 0);
+    let c = objc_allocateClassPair(cls(c"NSView"), c"ZorganicView".as_ptr(), 0);
     let add = |name: &std::ffi::CStr, imp: *const c_void, types: &std::ffi::CStr| {
         class_addMethod(c, sel(name), imp, types.as_ptr());
     };
@@ -418,12 +418,12 @@ unsafe fn install_menu(ns_app: Id) {
     let bar = new(c"NSMenu");
     let app_item = new(c"NSMenuItem");
     msg![(); bar, sel(c"addItem:"), app_item => Id];
-    let menu = msg![Id; msg![Id; cls(c"NSMenu"), sel(c"alloc")], sel(c"initWithTitle:"), nsstring("Maxnager") => Id];
+    let menu = msg![Id; msg![Id; cls(c"NSMenu"), sel(c"alloc")], sel(c"initWithTitle:"), nsstring("Zorganic") => Id];
     // performClose: closes the window → our loop saves and exits cleanly
     // (terminate: would skip the save).
     let quit = msg![Id; msg![Id; cls(c"NSMenuItem"), sel(c"alloc")],
         sel(c"initWithTitle:action:keyEquivalent:"),
-        nsstring("Quit Maxnager") => Id, sel(c"performClose:") => Sel, nsstring("q") => Id];
+        nsstring("Quit Zorganic") => Id, sel(c"performClose:") => Sel, nsstring("q") => Id];
     msg![(); menu, sel(c"addItem:"), quit => Id];
     msg![(); app_item, sel(c"setSubmenu:"), menu => Id];
     msg![(); ns_app, sel(c"setMainMenu:"), bar => Id];
@@ -447,7 +447,7 @@ pub fn run(mut app: App, opts: GuiOptions) -> Result<(), String> {
             return Err("could not create NSWindow".into());
         }
         msg![(); window, sel(c"setReleasedWhenClosed:"), NO => BOOL];
-        msg![(); window, sel(c"setTitle:"), nsstring(&format!("Maxnager — v{}", crate::config::APP_VERSION)) => Id];
+        msg![(); window, sel(c"setTitle:"), nsstring(&format!("Zorganic — v{}", crate::config::APP_VERSION)) => Id];
         msg![(); window, sel(c"setContentMinSize:"), NSSize { width: 760.0, height: 440.0 } => NSSize];
         msg![(); window, sel(c"setAcceptsMouseMovedEvents:"), YES => BOOL];
         let view = msg![Id; msg![Id; view_class, sel(c"alloc")], sel(c"initWithFrame:"), frame => NSRect];

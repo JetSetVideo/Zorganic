@@ -7,6 +7,9 @@
 //!   was minted under is mixed in and recorded.
 //! * The displayed Secret_ID is the first 16 digest bytes shaped as an
 //!   RFC 4122 v4 UUID; the full digest is stored alongside.
+//! * The `maxnager.*.v1` domain tags predate the rename to Zorganic and are
+//!   frozen on purpose: changing them would change the hardware fingerprint
+//!   and silently re-mint every existing instance's Secret_ID.
 //! * A separate, non-secret hardware fingerprint is stored so a config file
 //!   copied to another machine is detected and re-minted.
 

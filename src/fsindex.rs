@@ -530,7 +530,7 @@ impl Indexer {
         let threads = threads.clamp(1, 16);
         for i in 0..threads {
             let (sh, tx) = (shared.clone(), tx.clone());
-            let _ = thread::Builder::new().name(format!("maxnager-index-{i}")).spawn(move || {
+            let _ = thread::Builder::new().name(format!("zorganic-index-{i}")).spawn(move || {
                 loop {
                     let job = {
                         let mut j = sh.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -621,7 +621,7 @@ pub(crate) mod tests {
 
     /// A small fixture tree on disk.
     pub fn fixture(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("maxnager-fs-{tag}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("zorganic-fs-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for d in ["src/core", "media", "docs", "node_modules/pkg", ".hidden"] {
             fs::create_dir_all(root.join(d)).unwrap();

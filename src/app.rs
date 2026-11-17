@@ -25,7 +25,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
-pub const WELCOME: &str = "Notes — Maxnager\n\nThis page is a free-form scratchpad saved with your workspace.\nNavigate files with the mouse: drag to orbit, scroll to zoom or spin,\nclick to inspect, double-click to open, ◀ to go back.";
+pub const WELCOME: &str = "Notes — Zorganic\n\nThis page is a free-form scratchpad saved with your workspace.\nNavigate files with the mouse: drag to orbit, scroll to zoom or spin,\nclick to inspect, double-click to open, ◀ to go back.";
 
 pub const CARET_BLINK_S: f64 = 0.53;
 pub const TOAST_S: f64 = 2.6;
@@ -1704,7 +1704,7 @@ impl App {
         let duty = if self.ws.on_duty(id, &self.local) { "on duty" } else { "off duty" };
         let parent = a.parent.and_then(|p| self.ws.agent(p)).map_or("none", |p| p.name.as_str());
         Some(format!(
-            "You are {name}, an agent in a {org} managed by Maxnager (local time {time}, you are {duty}). \
+            "You are {name}, an agent in a {org} managed by Zorganic (local time {time}, you are {duty}). \
              Parent: {parent}. Effective rights: {rights}. Skills: {skills}. \
              Territory you may read: {terr}. Never claim to read or change anything outside it, \
              and refuse actions your rights do not allow. Reply in 1–4 sentences, in the language used by the team.",
@@ -2395,7 +2395,7 @@ impl App {
 
     // ───────────────────────── time ─────────────────────────
 
-    fn animating(&self) -> bool {
+    pub fn animating(&self) -> bool {
         self.cam.vyaw != 0.0
             || self.cam.vpitch != 0.0
             || self.cam.vcar != 0.0

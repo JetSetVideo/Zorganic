@@ -1,4 +1,4 @@
-//! # Maxnager — Rust-SpatialFS
+//! # Zorganic — Rust-SpatialFS
 //!
 //! Phase 1 ("The Atomic Root"): a zero-dependency window, an in-house
 //! software renderer, a centered editable text field with live typography
@@ -26,12 +26,20 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod editor;
+pub mod flow;
 pub mod fsindex;
+pub mod graph;
+pub mod http;
 pub mod identity;
 pub mod json;
+pub mod mesh;
 pub mod orders;
 pub mod png;
 pub mod query;
+pub mod learn;
+pub mod procs;
+pub mod schedule;
+pub mod proxy;
 pub mod script;
 pub mod shortcuts;
 pub mod stackstr;
@@ -46,6 +54,8 @@ pub mod platform;
 pub mod render;
 #[cfg(target_os = "macos")]
 pub mod scene;
+#[cfg(target_os = "macos")]
+pub mod serve;
 
 /// Every Rust heap allocation in the process goes through this counter, so
 /// "zero allocations on the hot path" is a measured fact, not a promise.

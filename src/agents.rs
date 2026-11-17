@@ -874,7 +874,7 @@ impl Workspace {
             })
             .collect();
         Json::obj(vec![
-            ("generator", Json::str(&format!("maxnager v{APP_VERSION}"))),
+            ("generator", Json::str(&format!("zorganic v{APP_VERSION}"))),
             ("instance", Json::str(secret_id)),
             ("organisation", Json::str(self.org.name())),
             (

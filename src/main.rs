@@ -1,21 +1,24 @@
-//! `maxnager` — entry point and CLI modes.
+//! `zorganic` — entry point and CLI modes.
 
-use maxnager::app::App;
-use maxnager::config::{APP_VERSION, Paths};
-use maxnager::json::Json;
-use maxnager::script;
-use maxnager::sysinfo::SystemSpecs;
-use maxnager::theme::Theme;
+use zorganic::app::App;
+use zorganic::config::{APP_VERSION, Paths};
+use zorganic::json::Json;
+use zorganic::script;
+use zorganic::sysinfo::SystemSpecs;
+use zorganic::theme::Theme;
 use std::path::PathBuf;
 
 const USAGE: &str = "\
-Maxnager — Rust-SpatialFS (Phase 1: The Atomic Root)
+Zorganic — one window for files, agents, projects and the people and
+machines that bind them.
 
 USAGE:
-  maxnager                          open the editor window
-  maxnager --specs                  print hardware profile + config (read-only)
-  maxnager --snapshot OUT.png       render offscreen, write PNG, print JSON report
-  maxnager --gui-snapshot OUT.png   same, but through the real window + event loop
+  zorganic                          open the Zorganic window (everything in one app)
+  zorganic --serve [--port N] [--open]   same app in a browser on http://127.0.0.1:7171
+  zorganic --classic                the original software-rendered window only
+  zorganic --specs                  print hardware profile + config (read-only)
+  zorganic --snapshot OUT.png       render the spatial view offscreen, write PNG + JSON report
+  zorganic --gui-snapshot OUT.png   same, through the classic window + event loop
 
 OPTIONS:
   --script \"OPS\"      simulated input: type: key: cmd: click: dclick: drag: scroll: wait: act:
@@ -25,19 +28,19 @@ OPTIONS:
   --bench N           steady-state frames to time    (default 240)
   --exit-after-ms N   GUI: quit after N ms
   --root DIR          index only DIR as a storage (default: Home, iCloud, cloud drives, volumes)
-  --home DIR          data directory (else $MAXNAGER_HOME or ~/Library/Application Support/Maxnager)
+  --home DIR          data directory (else $ZORGANIC_HOME or ~/Library/Application Support/Zorganic)
   --version | --help";
 
 fn main() {
     if let Err(e) = real_main() {
-        eprintln!("maxnager: {e}");
+        eprintln!("zorganic: {e}");
         std::process::exit(1);
     }
 }
 
 fn real_main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let mut mode = "gui";
+    let mut mode = "app";
     let mut out: Option<PathBuf> = None;
     let mut script_src = String::new();
     let mut size = (1280u32, 800u32);
@@ -47,6 +50,8 @@ fn real_main() -> Result<(), String> {
     let mut exit_after: Option<u64> = None;
     let mut home: Option<PathBuf> = None;
     let mut root: Option<PathBuf> = None;
+    let mut port = zorganic::serve::DEFAULT_PORT;
+    let mut open = false;
 
     while let Some(a) = args.next() {
         let mut val = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
@@ -56,10 +61,14 @@ fn real_main() -> Result<(), String> {
                 return Ok(());
             }
             "--version" | "-V" => {
-                println!("maxnager v{APP_VERSION}");
+                println!("zorganic v{APP_VERSION}");
                 return Ok(());
             }
             "--specs" => mode = "specs",
+            "--serve" => mode = "serve",
+            "--classic" => mode = "gui",
+            "--port" => port = val("--port")?.parse().map_err(|_| "bad --port")?,
+            "--open" => open = true,
             "--snapshot" => {
                 mode = "snapshot";
                 out = Some(val("--snapshot")?.into());
@@ -86,19 +95,42 @@ fn real_main() -> Result<(), String> {
         }
     }
 
+    let explicit_home = home.is_some();
     let paths = match home {
         Some(h) => Paths::at(h),
         None => Paths::resolve().map_err(|e| e.to_string())?,
     };
+    if mode == "serve" || mode == "app" {
+        let root = match root {
+            Some(r) => {
+                let r = r.canonicalize().map_err(|e| format!("--root {}: {e}", r.display()))?;
+                let name = r.file_name().map_or_else(|| "Root".to_string(), |n| n.to_string_lossy().into_owned());
+                Some((name, r, zorganic::fsindex::Category::Storage))
+            }
+            None => None,
+        };
+        let paths = if explicit_home { paths } else { paths.migrate_legacy() };
+        let opts = zorganic::serve::ServeOptions { port, open, root, paths, persist: true, native: mode == "app" };
+        if mode == "serve" {
+            return zorganic::serve::run(opts);
+        }
+        let _ = zorganic::serve::SNAPPER.set(zorganic::platform::macos::webview::snap_window);
+        zorganic::serve::install_signal_handlers();
+        let url = zorganic::serve::start_background(opts)?;
+        return zorganic::platform::macos::webview::run(&url, &format!("Zorganic — v{APP_VERSION}"), (1440.0, 900.0));
+    }
     let ops = script::parse(&script_src)?;
     let specs = SystemSpecs::probe();
     // Only the interactive window writes to disk; automation is read-only.
     let persist = mode == "gui" && out.is_none() && ops.is_empty();
+    // Pre-rename data (…/Application Support/Maxnager) moves once, and only
+    // from the interactive window, so read-only runs never touch the disk.
+    let paths = if persist && !explicit_home { paths.migrate_legacy() } else { paths };
     let mut app = match root {
         Some(r) => {
             let r = r.canonicalize().map_err(|e| format!("--root {}: {e}", r.display()))?;
             let name = r.file_name().map_or_else(|| "Root".to_string(), |n| n.to_string_lossy().into_owned());
-            App::with_roots(paths, specs, persist, vec![(name, r, maxnager::fsindex::Category::Storage)])
+            App::with_roots(paths, specs, persist, vec![(name, r, zorganic::fsindex::Category::Storage)])
         }
         None => App::new(paths, specs, persist),
     }
@@ -120,7 +152,7 @@ fn real_main() -> Result<(), String> {
             Ok(())
         }
         "snapshot" => {
-            let opts = maxnager::headless::HeadlessOptions {
+            let opts = zorganic::headless::HeadlessOptions {
                 width_pt: size.0,
                 height_pt: size.1,
                 scale,
@@ -128,13 +160,13 @@ fn real_main() -> Result<(), String> {
                 out,
                 bench_frames: bench,
             };
-            let report = maxnager::headless::run(&mut app, &opts).map_err(|e| e.to_string())?;
+            let report = zorganic::headless::run(&mut app, &opts).map_err(|e| e.to_string())?;
             print!("{}", report.to_json().to_pretty());
             Ok(())
         }
-        _ => maxnager::platform::macos::window::run(
+        _ => zorganic::platform::macos::window::run(
             app,
-            maxnager::platform::macos::window::GuiOptions { script: ops, snapshot: out, exit_after_ms: exit_after },
+            zorganic::platform::macos::window::GuiOptions { script: ops, snapshot: out, exit_after_ms: exit_after },
         ),
     }
 }

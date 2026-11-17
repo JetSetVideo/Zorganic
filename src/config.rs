@@ -46,13 +46,42 @@ impl Paths {
         }
     }
 
-    /// `$MAXNAGER_HOME`, else `~/Library/Application Support/Maxnager`.
+    /// `$ZORGANIC_HOME` (or the legacy `$MAXNAGER_HOME`), else
+    /// `~/Library/Application Support/Zorganic`. If only the pre-rename
+    /// `…/Maxnager` directory exists, it is used read-only until
+    /// [`Paths::migrate_legacy`] moves it (GUI mode only).
     pub fn resolve() -> io::Result<Paths> {
-        if let Some(h) = env::var_os("MAXNAGER_HOME") {
+        if let Some(h) = env::var_os("ZORGANIC_HOME").or_else(|| env::var_os("MAXNAGER_HOME")) {
             return Ok(Paths::at(h));
         }
         let home = env::var_os("HOME").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
-        Ok(Paths::at(Path::new(&home).join("Library/Application Support/Maxnager")))
+        let support = Path::new(&home).join("Library/Application Support");
+        let (new, old) = (support.join("Zorganic"), support.join("Maxnager"));
+        Ok(Paths::at(if !new.exists() && old.is_dir() { old } else { new }))
+    }
+
+    /// One-time move of the pre-rename data directory
+    /// (`…/Application Support/Maxnager` → `…/Zorganic`). Returns the paths to
+    /// use afterwards. Never overwrites an existing Zorganic directory.
+    pub fn migrate_legacy(self) -> Paths {
+        let Some(parent) = self.root.parent() else { return self };
+        if self.root.file_name().and_then(|n| n.to_str()) != Some("Maxnager") {
+            return self;
+        }
+        let new = parent.join("Zorganic");
+        if new.exists() {
+            return self;
+        }
+        match fs::rename(&self.root, &new) {
+            Ok(()) => {
+                eprintln!("zorganic: moved data directory {} → {}", self.root.display(), new.display());
+                Paths::at(new)
+            }
+            Err(e) => {
+                eprintln!("zorganic: could not move legacy data directory ({e}); using it in place");
+                self
+            }
+        }
     }
 }
 
@@ -354,7 +383,7 @@ pub(crate) mod tests {
     pub fn temp_paths(tag: &str) -> Paths {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = env::temp_dir().join(format!(
-            "maxnager-test-{tag}-{}-{}",
+            "zorganic-test-{tag}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -364,6 +393,24 @@ pub(crate) mod tests {
 
     pub fn anchor() -> HardwareAnchor {
         HardwareAnchor { host_uuid: [9; 16], model: "TestMac1,1".into(), cpu_brand: "Test CPU".into() }
+    }
+
+    #[test]
+    fn legacy_data_dir_moves_once_and_never_clobbers() {
+        let base = temp_paths("legacy").root;
+        let old = base.join("Maxnager");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("document.txt"), "kept").unwrap();
+        let moved = Paths::at(&old).migrate_legacy();
+        assert_eq!(moved.root, base.join("Zorganic"));
+        assert_eq!(fs::read_to_string(moved.document).unwrap(), "kept");
+        assert!(!old.exists());
+        // A second legacy dir next to an existing Zorganic dir is left alone.
+        fs::create_dir_all(&old).unwrap();
+        assert_eq!(Paths::at(&old).migrate_legacy().root, old);
+        // Non-legacy directories are never renamed.
+        assert_eq!(Paths::at(base.join("Other")).migrate_legacy().root, base.join("Other"));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

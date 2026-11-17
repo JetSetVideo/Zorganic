@@ -242,7 +242,7 @@ fn toolbar(app: &App, cx: &mut Cx, w: f32) {
     cx.hairline(0.0, TOOLBAR_H - 0.5, w, 0.0, p.secondary.mix(p.on_secondary, 0.14));
     let by = (TOOLBAR_H - BTN_H) * 0.5;
     let mut x = 16.0;
-    x += cx.text(FontSlot::UiBold, "Maxnager", x, 0.0, TOOLBAR_H, p.active_bg) + 14.0;
+    x += cx.text(FontSlot::UiBold, "Zorganic", x, 0.0, TOOLBAR_H, p.active_bg) + 14.0;
     x += cx.button(x, by, "◀", Action::NavBack, false) + 4.0;
     x += cx.button(x, by, "▲", Action::NavUp, false) + 12.0;
 
@@ -1139,7 +1139,7 @@ pub fn apply(app: &mut App, g: &mut Gfx, op: &ScriptOp, clipboard: &mut String) 
         ScriptOp::Act(a) => app.dispatch(*a),
         ScriptOp::Cd(p) => {
             if !app.cd(p) {
-                eprintln!("maxnager(headless): cd: no indexed folder {p:?}");
+                eprintln!("zorganic(headless): cd: no indexed folder {p:?}");
             }
         }
         ScriptOp::ClickOn(p) => {
@@ -1150,12 +1150,12 @@ pub fn apply(app: &mut App, g: &mut Gfx, op: &ScriptOp, clipboard: &mut String) 
                     app.on_mouse_move(x, y);
                     click(app, g, x, y);
                 }
-                None => eprintln!("maxnager(headless): clickon: {p:?} is not on screen"),
+                None => eprintln!("zorganic(headless): clickon: {p:?} is not on screen"),
             }
         }
         ScriptOp::Sel(p) => match app.resolve(p) {
             Some(id) => app.reveal_in_place(id),
-            None => eprintln!("maxnager(headless): sel: no indexed node {p:?}"),
+            None => eprintln!("zorganic(headless): sel: no indexed node {p:?}"),
         },
         ScriptOp::Wait(ms) => {
             for _ in 0..(*ms / 16).max(1) {
@@ -1171,7 +1171,7 @@ pub fn apply(app: &mut App, g: &mut Gfx, op: &ScriptOp, clipboard: &mut String) 
                 let text = clipboard.clone();
                 app.on_text(&text);
             }
-            other => eprintln!("maxnager(headless): effect not executed: {other:?}"),
+            other => eprintln!("zorganic(headless): effect not executed: {other:?}"),
         }
     }
 }

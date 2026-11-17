@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="carbon" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="zorganic-token" content="__ZORGANIC_TOKEN__">
+<meta name="zorganic-preview" content="__ZORGANIC_PREVIEW__">
+<title>Zorganic</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/nav.css">
+<link rel="stylesheet" href="/calendar.css">
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+<div id="shell" data-c="Shell">
+  <nav id="rail" class="well" data-c="Shell/Rail" aria-label="Views">
+    <div class="brand" title="Zorganic — turns cyan while a run is live">Z</div>
+    <button class="nav" data-view="control" title="Control room — 1"><span class="ico">⌂</span><span class="lbl">Control</span><span class="key" aria-hidden="true">1</span></button>
+    <button class="nav" data-view="swarm" title="Swarm — 2"><span class="ico">⬡</span><span class="lbl">Swarm</span><span class="key" aria-hidden="true">2</span></button>
+    <button class="nav" data-view="calendar" title="Calendar — what agents did, do and plan — 3"><span class="ico">▦</span><span class="lbl">Calendar</span><span class="key" aria-hidden="true">3</span></button>
+    <button class="nav" data-view="graph" title="Graph — 4"><span class="ico">◈</span><span class="lbl">Graph</span><span class="key" aria-hidden="true">4</span></button>
+    <button class="nav" data-view="studio" title="Studio — 5"><span class="ico">▶</span><span class="lbl">Studio</span><span class="key" aria-hidden="true">5</span></button>
+    <button class="nav" data-view="files" title="Files — 6"><span class="ico">◍</span><span class="lbl">Files</span><span class="key" aria-hidden="true">6</span></button>
+    <button class="nav" data-view="docs" title="Docs — 7"><span class="ico">▤</span><span class="lbl">Docs</span><span class="key" aria-hidden="true">7</span></button>
+    <button class="nav" data-view="telemetry" title="Telemetry — 8"><span class="ico">∿</span><span class="lbl">Telemetry</span><span class="key" aria-hidden="true">8</span></button>
+    <div class="spacer"></div>
+    <button class="nav" data-view="settings" title="Settings — 9"><span class="ico">⚙</span><span class="lbl">Settings</span><span class="key" aria-hidden="true">9</span></button>
+  </nav>
+  <main id="main" data-c="Shell/Main">
+    <header id="top" class="plane" data-c="Shell/TopBar">
+      <div class="where-block"><div class="wlabel">WHERE</div><h1 id="view-title">Control room</h1></div>
+      <div id="top-extra"></div>
+      <div class="who-block" data-c="Shell/Who"><div class="wlabel">WHO · you</div><button id="me" class="me"></button></div>
+      <div class="when-block"><div class="wlabel">WHEN</div><div id="clock" class="mono"></div></div>
+      <div id="status" class="pill" aria-live="polite"></div>
+    </header>
+    <section id="view" data-c="Shell/View"></section>
+    <footer id="wstrip" class="plane" data-c="Shell/LatestEvent" aria-live="polite"></footer>
+  </main>
+</div>
+<div id="tip" class="hidden" role="tooltip"></div>
+<script src="/core.js"></script>
+<script src="/panzoom.js"></script>
+<script src="/chips.js"></script>
+<script src="/scene.js"></script>
+<script src="/control.js"></script>
+<script src="/swarm.js"></script>
+<script src="/graph.js"></script>
+<script src="/studio.js"></script>
+<script src="/calendar.js"></script>
+<script src="/views.js"></script>
+<script src="/settings.js"></script>
+<script src="/boot.js"></script>
+</body>
+</html>
