@@ -1,6 +1,12 @@
 # Zorganic — Rust-SpatialFS
 
-A zero-dependency spatial workspace organizer for macOS, written in pure Rust.
+A zero-dependency spatial workspace organizer for macOS, written in pure Rust:
+a 3D / 2.5D explorer for every storage on the Mac, plus a harness that runs a
+team of AI agents inside the rights you give them.
+
+**Status:** alpha, `0.1.0-alpha` (Cargo.toml), in active development. macOS only.
+Project page: <https://maximilien-pelletier.vercel.app/en/zorganic>
+
 The plan follows Gall's Law: first a minimal, crash-free core, then layout
 engines, the 3D VHS/DVD spatial engine, multi-device sync, and MCP/AI.
 
@@ -14,12 +20,25 @@ shared skills, territories, `harness.json`).
 |---|---|---|
 | ![](docs/frames/20_globe_shares.png) | ![](docs/frames/21_sunburst.png) | ![](docs/frames/22_team.png) |
 
+## Tech stack
+
+| Part | What it is |
+|---|---|
+| Language | Rust, edition 2024 (`Cargo.toml`) |
+| Dependencies | none: `[dependencies]` is empty. JSON, hashing/crypto, PNG encoding, HTTP/1.1 parsing and the software renderer are written in this repository |
+| OS layer | bare FFI to libSystem, the Objective-C runtime, AppKit, CoreText and CoreGraphics (`src/platform/macos/ffi.rs`) |
+| UI | plain JS/CSS in `web/`, compiled into the binary and shown in a native webview window, or in a browser with `--serve` |
+| Search | BM25 over file contents, offline; optional RAG / LLM endpoints called through the system `curl` |
+| Release profile | `opt-level = 3`, `lto = "fat"`, `codegen-units = 1` |
+
 ## Run
+
+Requires macOS and a Rust toolchain that supports edition 2024.
 
 ```sh
 cargo run --release                 # open the Zorganic window (everything in one app)
 ./scripts/bundle.sh && open dist/Zorganic.app
-cargo test --release                # 104 unit tests + 8 Gauntlet suites + 7 core tests
+cargo test --release                # 127 #[test] functions: 111 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
 ```
 
 | Mode | Command |
@@ -80,7 +99,8 @@ spacing, ⌘à to reset. Every shortcut can be rebound.
 ```
 src/
   main.rs              CLI modes
-  serve.rs             the core: one state for every view (window or --serve), JSON API
+  lib.rs               crate root and module layering
+  serve.rs serve/      the core: one state for every view (window or --serve), JSON API
   graph.rs             users/teams/agents/devices/software/services/projects/storages, rights + proofs
   mesh.rs              15-persona roster, who/to/what/where/when/how/why events, mesh.jsonl
   flow.rs              swarm pipelines: real steps, hand-offs with reasons, rights-gated
@@ -93,6 +113,8 @@ src/
   ai.rs                BM25 retrieval, RAG + LLM providers via system curl, Keychain
   clock.rs             local time via localtime_r, durations
   orders.rs            agent orders: frequency, period, plain-language schedules
+  schedule.rs          swarm calendar: what each agent did, is doing and plans to do
+  learn.rs             explicit, countable preferences learned from the owner's prompts and feedback
   shortcuts.rs         rebindable ⌘-shortcuts, AZERTY preset + detection
   scene.rs             software 3D/2.5D scenes: globe, circles, carousel⇄list, grid, Venn, results
   editor.rs            TextBuffer for Notes: UTF-8 + line index, cursor on char boundaries
@@ -109,8 +131,13 @@ web/                   the UI (core, control, swarm, graph, studio, views, boot 
 docs/DESIGN.md         design system: tokens, per-user variants, depth, W-grammar, motion
 tests/gauntlet.rs      double-agent verification, automated
 tests/serve.rs         core: guards, graph + rights, swarm pipeline, visual prompts, streamed native views
-docs/                  Phase 1 execution plan, Gauntlet record, frames
+docs/                  phase plans and Gauntlet records, FLOWS.md, INTERACTIONS.md, frames/
 ```
 
 Gauntlet records: [Phase 1](docs/PHASE1_EXECUTION_PLAN.md) ·
 [Phases 2–3](docs/PHASE2_3_GAUNTLET.md) · [Phase 3.5](docs/PHASE3_5_TEAM_AND_SHARES.md) · [Phase 3.6](docs/PHASE3_6_ORDERS_AND_DISKS.md).
+
+## Links
+
+- Project page (fr / en / es / ru): <https://maximilien-pelletier.vercel.app/en/zorganic>
+- Author: Maximilien Pelletier ([JetSetVideo](https://github.com/JetSetVideo))
