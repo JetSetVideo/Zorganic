@@ -472,26 +472,68 @@ fn fetch_plan() -> Json {
 struct PlanCache {
     at: u64,
     data: Option<Json>,
+    /// Last successful answer: shown (marked stale) when a refresh fails.
+    good: Option<Json>,
     busy: bool,
+    loaded: bool,
 }
-static PLAN: std::sync::Mutex<PlanCache> = std::sync::Mutex::new(PlanCache { at: 0, data: None, busy: false });
+static PLAN: std::sync::Mutex<PlanCache> = std::sync::Mutex::new(PlanCache { at: 0, data: None, good: None, busy: false, loaded: false });
 pub const PLAN_TTL: u64 = 60;
+/// After a failure (e.g. Anthropic's 429) wait this long before asking again.
+pub const PLAN_BACKOFF: u64 = 300;
+
+/// Merge a fresh answer with the last good one: a failed refresh keeps the
+/// numbers on screen and says why they are not current.
+pub fn merge_plan(fresh: Json, good: Option<&Json>) -> Json {
+    if fresh.get("ok").and_then(Json::as_bool) == Some(true) {
+        return fresh;
+    }
+    match good {
+        Some(g) => {
+            let mut j = g.clone();
+            if let Json::Obj(kv) = &mut j {
+                kv.retain(|(k, _)| k != "stale" && k != "warning");
+                kv.push(("stale".into(), Json::Bool(true)));
+                kv.push(("warning".into(), fresh.get("error").cloned().unwrap_or(Json::Null)));
+            }
+            j
+        }
+        None => fresh,
+    }
+}
 
 /// The latest plan picture. Never blocks on the network: a stale cache
 /// starts a background refresh and returns what it has (or `loading`).
-pub fn plan_status(force: bool) -> Json {
+/// The last good answer persists in `<root>/claude-plan.json`, so restarts
+/// don't re-ask Anthropic and a rate limit never blanks the meter.
+pub fn plan_status(root: &Path, force: bool) -> Json {
     let now = crate::config::unix_now();
     let Ok(mut c) = PLAN.lock() else { return Json::obj(vec![("ok", Json::Bool(false)), ("error", Json::str("plan cache poisoned"))]) };
-    let stale = force || c.data.is_none() || now >= c.at + PLAN_TTL;
+    if !c.loaded {
+        c.loaded = true;
+        if let Some(j) = std::fs::read_to_string(root.join("claude-plan.json")).ok().and_then(|t| json::parse(&t).ok()) {
+            c.at = j.get("checked").and_then(Json::as_f64).unwrap_or(0.0) as u64;
+            c.good = Some(j.clone());
+            c.data = Some(j);
+        }
+    }
+    let failed = c.data.as_ref().is_some_and(|d| d.get("stale").is_some() || d.get("ok").and_then(Json::as_bool) == Some(false));
+    let ttl = if failed { PLAN_BACKOFF } else { PLAN_TTL };
+    let stale = (force && !failed) || c.data.is_none() || now >= c.at + ttl;
     if stale && !c.busy {
         c.busy = true;
+        let root = root.to_path_buf();
         std::thread::Builder::new()
             .name("zorganic-claude-plan".into())
-            .spawn(|| {
+            .spawn(move || {
                 let j = fetch_plan();
                 if let Ok(mut c) = PLAN.lock() {
                     c.at = crate::config::unix_now();
-                    c.data = Some(j);
+                    if j.get("ok").and_then(Json::as_bool) == Some(true) {
+                        let _ = crate::config::atomic_write(&root.join("claude-plan.json"), j.to_pretty().as_bytes());
+                        c.good = Some(j.clone());
+                    }
+                    c.data = Some(merge_plan(j, c.good.as_ref()));
                     c.busy = false;
                 }
             })
@@ -502,6 +544,9 @@ pub fn plan_status(force: bool) -> Json {
             let mut j = j.clone();
             if let Json::Obj(kv) = &mut j {
                 kv.push(("refreshing".into(), Json::Bool(c.busy)));
+                if failed {
+                    kv.push(("retry_at".into(), Json::Num((c.at + PLAN_BACKOFF) as f64)));
+                }
                 // reset countdowns move with the clock, not with the cache
                 if let Some((_, Json::Arr(ls))) = kv.iter_mut().find(|(k, _)| k == "limits") {
                     for l in ls {
@@ -548,6 +593,18 @@ mod tests {
         assert!((limit - 165.0 / 0.163).abs() < 1e-6);
         assert!((w.get("tokens_left_est").and_then(Json::as_f64).unwrap() - (limit - 165.0)).abs() < 1e-6);
         assert_eq!(w.get("resets_in_secs").and_then(Json::as_f64), Some((parse_iso_tz("2026-12-16T12:00:00Z").unwrap() - now) as f64));
+    }
+
+    #[test]
+    fn failed_refresh_keeps_last_good_numbers() {
+        let good = json::parse(r#"{"ok":true,"plan":"Ultra plan","limits":[]}"#).unwrap();
+        let bad = json::parse(r#"{"ok":false,"error":"Rate limited"}"#).unwrap();
+        let m = merge_plan(bad.clone(), Some(&good));
+        assert_eq!(m.get("plan").and_then(Json::as_str), Some("Ultra plan"));
+        assert_eq!(m.get("stale").and_then(Json::as_bool), Some(true));
+        assert_eq!(m.get("warning").and_then(Json::as_str), Some("Rate limited"));
+        assert_eq!(merge_plan(bad.clone(), None), bad, "nothing good yet: the error shows");
+        assert_eq!(merge_plan(good.clone(), Some(&m)), good, "a fresh success replaces everything");
     }
 
     #[test]

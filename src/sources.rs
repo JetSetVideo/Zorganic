@@ -496,6 +496,48 @@ pub fn scan(days: u64, github_owner: &str, extra_roots: &[PathBuf]) -> Scan {
     Scan { at: now, ms: started.elapsed().as_millis() as u64, projects, activity, status }
 }
 
+struct Cache {
+    at: u64,
+    data: Option<Json>,
+    busy: bool,
+}
+static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache { at: 0, data: None, busy: false });
+pub const TTL: u64 = 600;
+
+/// The latest scan, never blocking: loads `<root>/sources.json` on first
+/// use, and a stale (or forced) cache rescans on a background thread.
+pub fn cached(root: &Path, force: bool) -> Json {
+    let now = crate::config::unix_now();
+    let Ok(mut c) = CACHE.lock() else { return Json::obj(vec![("error", Json::str("sources cache poisoned"))]) };
+    if c.data.is_none() {
+        if let Some(j) = std::fs::read_to_string(root.join("sources.json")).ok().and_then(|t| json::parse(&t).ok()) {
+            c.at = j.get("at").and_then(Json::as_f64).unwrap_or(0.0) as u64;
+            c.data = Some(j);
+        }
+    }
+    if (force || c.data.is_none() || now >= c.at + TTL) && !c.busy {
+        c.busy = true;
+        let root = root.to_path_buf();
+        std::thread::Builder::new()
+            .name("zorganic-sources".into())
+            .spawn(move || {
+                let j = scan(30, "", &[]).to_json();
+                let _ = crate::config::atomic_write(&root.join("sources.json"), j.to_pretty().as_bytes());
+                if let Ok(mut c) = CACHE.lock() {
+                    c.at = crate::config::unix_now();
+                    c.data = Some(j);
+                    c.busy = false;
+                }
+            })
+            .ok();
+    }
+    let mut j = c.data.clone().unwrap_or_else(|| Json::obj(vec![("loading", Json::Bool(true)), ("projects", Json::Arr(vec![])), ("activity", Json::Arr(vec![])), ("status", Json::Arr(vec![]))]));
+    if let Json::Obj(kv) = &mut j {
+        kv.push(("refreshing".into(), Json::Bool(c.busy)));
+    }
+    j
+}
+
 impl Scan {
     pub fn to_json(&self) -> Json {
         Json::obj(vec![

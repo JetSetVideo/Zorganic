@@ -38,7 +38,7 @@ Requires macOS and a Rust toolchain that supports edition 2024.
 ```sh
 cargo run --release                 # open the Zorganic window (everything in one app)
 ./scripts/bundle.sh && open dist/Zorganic.app
-cargo test --release                # 145 #[test] functions: 129 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
+cargo test --release                # 146 #[test] functions: 130 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
 ```
 
 | Mode | Command |
@@ -68,6 +68,10 @@ write.
 **Globe:** each node is a repartition disk (its biggest children as arcs), with a cone from the centre whose width is its share of the centre folder. **Orders:** give agents instructions with a frequency and period (chips or plain language such as "every 15 min during work hours for 2 weeks"). They fire from the clock, can time-box the agent's timer, and launch or ask AI only within the agent's rights ([docs](docs/PHASE3_6_ORDERS_AND_DISKS.md)).
 
 **Globe and Circles show storage shares.** Box size or arc angle is the item's share of the folder, clamped so tiny items stay visible, and labels show the true %. Click a folder and it flies to the centre and opens; click the centre to go back up.
+
+**Projects to work on** (Control room): a 3D carousel of every project found on this machine and on GitHub (git repos in your home and mounted drives, GitHub repos, OneDrive/iCloud/Google Drive folders, Notion). Each project's icon sits in a **24-hour clock dial**: midnight at the top, bright hour segments = when you usually work on it (last 30 days), inner marks = today, the hand = now, a cyan orbit = something runs on it, an amber dot = uncommitted changes. Turn it by clicking a side card, dragging (with flick), scrolling, ‹ ›, ← → or the thumbnail strip; filter Code · Drive folders · Notion · All. The front card shows path, branch, recent changes and Verify / Studio / GitHub / Plan. The same dial is the project icon in "was verified". Data: `GET /api/sources` (background scan, cached 10 min in `sources.json`).
+
+**Motion** (`web/motion.css`): one set of state transitions for every component — press (scale .97), hover lift only on real pointers, status colours cross-fade, views rise in with a 35 ms stagger (keyboard view switches stay instant), popovers grow from their trigger and leave faster, meters grow with `transform`. Reduced motion keeps colour/opacity changes and drops movement.
 
 **Claude plan meter** (top bar, every view; also Control room and Settings › Plans & usage): your plan (e.g. *Ultra plan · Max 20×*), the % used of each limit Anthropic meters (5-hour session, weekly all-models, weekly per-model), a countdown to each reset, the tokens actually spent on this machine (Claude Code logs + Hermes sessions) and an estimate of the tokens left. Percent and reset times come from Anthropic's usage endpoint using Claude Code's own login (macOS Keychain or `~/.claude/.credentials.json`); the token goes to curl on stdin, is never logged, never returned to the page, never refreshed by Zorganic. Click the pill for the full card; ↻ Refresh usage asks again (otherwise once a minute).
 

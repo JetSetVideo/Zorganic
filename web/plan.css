@@ -62,3 +62,5 @@
 /* the left column (NOW + plan) sets the row height; the timeline scrolls inside */
 .control-top > .next-panel { contain: size; overflow: hidden; }
 @media (max-width: 1100px) { .control-top > .next-panel { contain: none; } }
+
+.plan-stale { padding: 4px var(--s3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

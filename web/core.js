@@ -300,7 +300,7 @@ document.addEventListener('click', (e) => {
 
 // ─────────────────────────────── shell ───────────────────────────────
 Z.register = (id, def) => { Z.views[id] = def; };
-Z.go = function go(view) {
+Z.go = function go(view, opts = {}) {
   const def = Z.views[view]; if (!def) { Z.status(`${view}: this view is not loaded`, 'warn'); return; }
   if (Z.views[Z.view] && Z.views[Z.view].leave) Z.views[Z.view].leave();
   Z.view = view;
@@ -310,6 +310,8 @@ Z.go = function go(view) {
   const v = Z.$('#view'); v.replaceChildren(); v.dataset.c = 'View/' + def.title; v.className = 'view-' + view;
   Z.track('reach', view, 'go');
   try { localStorage.setItem('zorganic.view', view); } catch (e) { /* storage disabled */ }
+  // panels rise in (motion.css); keyboard switches stay instant
+  if (!opts.instant) { v.classList.add('v-enter'); clearTimeout(Z.enterT); Z.enterT = setTimeout(() => v.classList.remove('v-enter'), 700); }
   Promise.resolve(def.render()).catch((e) => { console.error(e); Z.status(def.title + ': ' + e.message, 'warn'); });
 };
 for (const b of Z.$$('#rail [data-view]')) b.addEventListener('click', () => Z.go(b.dataset.view));
@@ -323,7 +325,7 @@ document.addEventListener('DOMContentLoaded', () => {
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input,textarea,select,[contenteditable],canvas.scene') || e.metaKey || e.ctrlKey || e.altKey) return;
   const i = Number(e.key);
-  if (i >= 1 && i <= 9) { Z.clickDepth = 1; Z.go(KEYS[i - 1]); }
+  if (i >= 1 && i <= 9) { Z.clickDepth = 1; Z.go(KEYS[i - 1], { instant: true }); }
 });
 
 Z.applyVariant = function applyVariant(user) {

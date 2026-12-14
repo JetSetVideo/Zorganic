@@ -70,7 +70,7 @@
     const bar = h('div', { class: 'plan-bar', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(l.percent), 'aria-label': `${l.label}: ${pctTxt(l.percent)} used` },
       h('div', { class: 'plan-fill sev-' + sev }),
       h('div', { class: 'plan-mark warn' }), h('div', { class: 'plan-mark crit' }));
-    bar.firstChild.style.width = Math.min(100, Math.max(0.5, l.percent)) + '%';
+    bar.firstChild.style.transform = `scaleX(${Math.min(1, Math.max(0.005, l.percent / 100))})`;
     bar.children[1].style.left = (d.warning_at || 75) + '%';
     bar.children[2].style.left = (d.critical_at || 90) + '%';
     bar.children[1].title = `warning at ${d.warning_at || 75}%`;
@@ -117,7 +117,13 @@
         d.last_activity ? `last Claude Code message ${Z.ago(d.last_activity)}` : null,
         `checked ${new Date(d.checked * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${d.refreshing ? ' · refreshing…' : ''}`,
       ].filter(Boolean);
-      el.replaceChildren(head,
+      const staleNote = d.stale && opts.compact ? h('div', { class: 'plan-msg plan-stale st-border-warn small', title: d.warning || '' },
+        h('strong', { class: 'warn-text', text: 'Not current · ' }), `numbers from ${new Date(d.checked * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}${d.retry_at ? ` · retry in ${dur(d.retry_at - Date.now() / 1000)}` : ''} · ${/rate/i.test(d.warning || '') ? 'Anthropic rate limit' : 'refresh failed'}`)
+        : d.stale ? h('div', { class: 'plan-msg st-border-warn small' },
+        h('strong', { class: 'warn-text', text: 'Not current · ' }),
+        `${d.warning || 'refresh failed'} — showing the numbers from ${new Date(d.checked * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`,
+        d.retry_at ? `; next try in ${dur(d.retry_at - Date.now() / 1000)}` : '') : null;
+      el.replaceChildren(head, staleNote,
         h('div', { class: 'plan-rows' }, ...shown.map((l) => row(l, d))),
         h('div', { class: 'plan-meta muted small', text: meta.join(' · '), title: opts.compact ? d.source : null }),
         opts.compact ? null : h('div', { class: 'plan-src muted small', text: d.source }));
@@ -135,7 +141,13 @@
     const slot = Z.$('#plan-pill'); if (!slot) return;
     const btn = h('button', { class: 'plan-pill', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' });
     let pop = null;
-    const close = () => { if (pop) { pop.remove(); pop = null; btn.setAttribute('aria-expanded', 'false'); } };
+    // exit the way it entered, faster (motion.css .plan-pop.out)
+    const close = () => {
+      if (!pop) return;
+      const p = pop; pop = null; btn.setAttribute('aria-expanded', 'false');
+      p.classList.add('out');
+      setTimeout(() => p.remove(), 130);
+    };
     const openPop = () => {
       if (pop) { close(); return; }
       pop = h('div', { class: 'plan-pop', role: 'dialog', 'aria-label': 'Claude plan usage' }, Z.planCard({ flat: true }));
@@ -158,9 +170,9 @@
       const w = weekOf(d), s = sessOf(d);
       const worst = (d.limits || []).filter((l) => l.open).reduce((a, l) => (l.percent > (a ? a.percent : -1) ? l : a), null);
       const mini = h('span', { class: 'plan-mini' }, h('span', { class: 'plan-mini-fill sev-' + ((worst && worst.severity) || 'normal') }));
-      mini.firstChild.style.width = Math.min(100, worst ? worst.percent : 0) + '%';
+      mini.firstChild.style.transform = `scaleX(${Math.min(1, worst ? worst.percent / 100 : 0)})`;
       const next = w ? leftNow(w) : null;
-      btn.className = 'plan-pill sev-' + ((worst && worst.severity) || 'normal');
+      btn.className = 'plan-pill sev-' + ((worst && worst.severity) || 'normal') + (d.stale ? ' warn' : '');
       btn.replaceChildren(
         h('span', { class: 'wlabel', text: 'CLAUDE · ' + String(d.plan).replace(/ plan$/i, '') }),
         h('span', { class: 'plan-pill-v' },
@@ -168,7 +180,7 @@
           h('span', { class: 'muted', text: 'week ' }), h('strong', { text: w ? pctTxt(w.percent) + ' used' : '—' }),
           mini,
           next != null ? h('span', { class: 'muted mono', text: '↻ ' + dur(next) }) : null));
-      btn.title = (d.limits || []).map((l) => l.open ? `${l.label}: ${pctTxt(l.percent)} used, resets in ${dur(leftNow(l))} (${at(l.resets_at)})${l.tokens_left_est != null ? ` · ≈ ${tok(l.tokens_left_est)} tokens left (estimate)` : ''}` : `${l.label}: not metered right now`).join('\n') + '\nClick for details.';
+      btn.title = (d.limits || []).map((l) => l.open ? `${l.label}: ${pctTxt(l.percent)} used, resets in ${dur(leftNow(l))} (${at(l.resets_at)})${l.tokens_left_est != null ? ` · ≈ ${tok(l.tokens_left_est)} tokens left (estimate)` : ''}` : `${l.label}: not metered right now`).join('\n') + (d.stale ? `\nNot current: ${d.warning}` : '') + '\nClick for details.';
     });
   }
 

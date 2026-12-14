@@ -5,7 +5,12 @@
 'use strict';
 (() => {
   const { h } = Z;
-  let floor = null, team = null, mini = null, nextTimer = 0;
+  let floor = null, carousel = null, team = null, mini = null, nextTimer = 0;
+  // the project's clock dial when the sources scan knows its folder, else the plain glyph
+  const projectIcon = (p, size) => {
+    const sp = Z.Sources && Z.Sources.data && (Z.Sources.data.projects || []).find((x) => x.path && x.path === (p.props || {}).path);
+    return sp && Z.projectDial ? Z.projectDial(sp, { size: size + 8 }) : Z.glyph('project', Z.monogram(p.name), Z.hueOf(p.id), size);
+  };
   const C = { teamOpen: false };
 
   // A card whose header says which question it answers: [WHO] is working …
@@ -117,7 +122,7 @@
     return h('div', { class: 'list' }, ...ps.map((p) => {
       const r = lastRun(p.id);
       return h('div', { class: 'li card', 'data-entity': p.id },
-        Z.glyph('project', Z.monogram(p.name), Z.hueOf(p.id), 22),
+        projectIcon(p, 22),
         h('div', { class: 'grow' }, h('div', { text: p.name }), h('div', { class: 'muted small', text: `${p.props.toolchain} · ${(p.props.tasks || []).length} tasks` })),
         r ? h('span', { class: 'small', title: Z.tallyText(Z.tally(r)) }, Z.statusChip(r.status), ` ${Z.tallyText(Z.tally(r))}`) : h('span', { class: 'muted small', text: 'never verified' }),
         h('button', { class: 'chip', type: 'button', text: 'Verify', title: 'run the swarm pipeline on ' + p.name, onclick: () => Z.verify(p.id) }));
@@ -167,7 +172,8 @@
     title: 'Control room',
     async render() {
       if (!Z.graph) await Z.refreshGraph();
-      const floorHost = h('div', { class: 'floor-host' });
+      const pcHost = h('div', { class: 'pc-host' });
+      const pcBar = h('div', { class: 'pc-bar' });
       const nextHost = h('div', { id: 'next12', class: 'next12' });
       const teamBtn = h('button', { id: 'team-toggle', class: 'chip', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'team-body', title: 'Stream the native Team spheres (duty hours, orders, channel) — uses CPU while open', text: '▸ Show native team', onclick: () => setTeam(!C.teamOpen) });
       const calBtn = Z.views.calendar ? h('button', { class: 'chip', type: 'button', text: 'Open Calendar ›', onclick: () => Z.go('calendar') }) : null;
@@ -175,20 +181,22 @@
         h('div', { class: 'span2 control-top' },
           h('div', { class: 'now-col' }, h('div', { id: 'now-slot' }), Z.planCard ? Z.planCard({ compact: true }) : null),
           card('Next', 'plane next-panel', 'WHEN', 'next — the coming 12 hours', null, [calBtn], nextHost)),
-        card('Floor', 'plane floor-panel', 'WHO', 'is working — the swarm floor', 'A spinning cyan ring = working now. Packets fly from sender to receiver; the newest line says what was said. Drag to pan, pinch to zoom.', null, floorHost),
+        card('Projects', 'plane projects-panel', 'WHAT', 'to work on', null, [h('span', { class: 'pc-legend muted small', title: 'Each ring is a 24-hour clock with midnight at the top. Bright hours = when you usually work on the project (last 30 days); inner marks = today; the hand = now; a cyan ring = something runs on it; an amber dot = uncommitted changes. Scroll, drag or click a side card to turn the carousel. The swarm floor lives in Swarm.', text: 'ⓘ' }), pcBar], pcHost),
         card('Feed', 'well feed-panel', 'WHAT', 'happened — newest first', null, null, h('div', { id: 'feed', class: 'feed scroll' })),
         h('div', { class: 'span2 trio quad' },
           card('Needs', 'plane', 'WHAT', 'needs you — failures, refusals, gaps', null, null, h('div', { id: 'needs', class: 'scroll' })),
           card('Projects', 'plane', 'WHAT', 'was verified — projects, last pipeline', null, null, h('div', { id: 'projects', class: 'scroll' })),
           card('Machines', 'plane', 'WHERE', 'it runs — machines & processes', null, null, h('div', { class: 'scroll' }, h('div', { id: 'machines' }), h('div', { id: 'procs' }))),
           card('Team', 'plane team-panel', 'WHO', 'is on the team — native spheres', null, [teamBtn], h('div', { id: 'team-body', class: 'scroll team-body' })))));
-      floor = new Z.Floor(floorHost);
+      floor = null;
+      carousel = Z.ProjectCarousel ? new Z.ProjectCarousel(pcHost, { bar: pcBar }) : null;
       mountNext(nextHost);
       C.teamOpen = false; // collapsed on every visit: the native stream costs CPU
       paint();
     },
     leave() {
       if (floor) floor.destroy(); floor = null;
+      if (carousel) carousel.destroy(); carousel = null;
       if (team) team.destroy(); team = null;
       if (mini && mini.destroy) { try { mini.destroy(); } catch (e) { console.error(e); } }
       mini = null; clearInterval(nextTimer); nextTimer = 0;

@@ -1,0 +1,59 @@
+/* Motion layer: transitions between interactive states, shared by every
+   component. Extends app.css (--ease, --spring) instead of forking it.
+   Rules: transform + opacity only; ease-out for enter/exit, ease-in-out for
+   on-screen movement; UI ≤ 300 ms; hover motion only for real pointers;
+   keyboard-initiated changes are instant; reduced motion = gentler, not none. */
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --d-press: 140ms;
+  --d-pop: 180ms;
+  --d-move: 300ms;
+}
+
+/* ── press: everything pressable gives way a little (feedback) ── */
+.btn:active, button.chip:active, label.chip:active, a.chip:active { transform: scale(.97); }
+:is(.card.click, button.card, a.card, .card[role="button"], .pcard, .step):active { transform: scale(.985); }
+#rail .nav:active { transform: scale(.95); }
+.plan-pill { transition: transform var(--d-press) var(--ease-out), background-color 160ms ease, border-color 160ms ease; }
+.plan-pill:active { transform: scale(.97); }
+
+/* ── hover lift only where hover is real (touch fires hover on tap) ── */
+@media (hover: none), (pointer: coarse) {
+  .btn:hover, button.chip:hover, label.chip:hover,
+  :is(.card.click, button.card, a.card, .card[role="button"], .pcard, .step):hover { transform: none; }
+}
+
+/* ── state changes cross-fade instead of snapping (state indication) ── */
+.st { transition: color 200ms ease, background-color 200ms ease, border-color 200ms ease; }
+.li.card, .next-item { transition: border-color 200ms ease, background-color 200ms ease, transform var(--d-press) var(--ease-out), box-shadow 200ms ease; }
+
+/* ── view enter: the new view's panels rise in, staggered (spatial consistency).
+   `backwards` fill only, so hover/press transforms work after the entrance. ── */
+#view.v-enter > * > * { animation: v-in 240ms var(--ease-out) backwards; }
+#view.v-enter > * > *:nth-child(2) { animation-delay: 35ms; }
+#view.v-enter > * > *:nth-child(3) { animation-delay: 70ms; }
+#view.v-enter > * > *:nth-child(4) { animation-delay: 105ms; }
+#view.v-enter > * > *:nth-child(5) { animation-delay: 140ms; }
+#view.v-enter > * > *:nth-child(n+6) { animation-delay: 175ms; }
+@keyframes v-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* ── popovers grow from their trigger and leave faster than they came ── */
+.plan-pop { transform-origin: top right; animation: pop-in var(--d-pop) var(--ease-out); }
+.plan-pop.out { animation: pop-out 120ms var(--ease-out) forwards; pointer-events: none; }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.96); } }
+@keyframes pop-out { to { opacity: 0; transform: translateY(-2px) scale(.98); } }
+
+/* ── meters grow with transform, not width ── */
+.plan-fill { width: 100% !important; transform-origin: left center; transition: transform 600ms var(--ease-out), background-color 200ms ease; }
+.plan-mini-fill { width: 100% !important; transform-origin: left center; transition: transform 600ms var(--ease-out); }
+
+/* ── focus ring eases in (keyboard users see where they are) ── */
+:is(.btn, .chip, .pc-thumb, .plan-pill, #rail .nav):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  #view.v-enter > * > * { animation: v-fade 160ms ease backwards; }
+  @keyframes v-fade { from { opacity: 0; } }
+  .plan-pop, .plan-pop.out { animation-name: v-fade; }
+}

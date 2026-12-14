@@ -46,7 +46,10 @@ pub const DEFAULT_PORT: u16 = 7171;
 mod ext;
 use ext::{run_rec, run_rec_from, run_rec_json};
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const ASSETS: [(&str, &str, &str); 19] = [
+const ASSETS: [(&str, &str, &str); 22] = [
+    ("/projects.css", "text/css; charset=utf-8", include_str!("../web/projects.css")),
+    ("/motion.css", "text/css; charset=utf-8", include_str!("../web/motion.css")),
+    ("/projects.js", "text/javascript; charset=utf-8", include_str!("../web/projects.js")),
     ("/app.css", "text/css; charset=utf-8", include_str!("../web/app.css")),
     ("/plan.css", "text/css; charset=utf-8", include_str!("../web/plan.css")),
     ("/plan.js", "text/javascript; charset=utf-8", include_str!("../web/plan.js")),
@@ -740,7 +743,8 @@ impl Server {
             ("GET", "/api/learn") => Response::json(self.learn_profile().to_pretty()),
             ("POST", "/api/learn") => self.learn_post(&body()),
             ("GET", "/api/usage") => Response::json(self.usage_json().to_pretty()),
-            ("GET", "/api/claude/plan") => Response::json(crate::subs::plan_status(req.param("refresh").is_some()).to_pretty()),
+            ("GET", "/api/sources") => Response::json(crate::sources::cached(&self.app.paths.root, req.param("refresh").is_some()).to_pretty()),
+            ("GET", "/api/claude/plan") => Response::json(crate::subs::plan_status(&self.app.paths.root, req.param("refresh").is_some()).to_pretty()),
             ("POST", "/api/subscription") => self.subscription_post(&body()),
             ("GET", "/api/project/changes") => self.changes(req),
             ("POST", "/api/ai/config") => self.ai_config(&body()),

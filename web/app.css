@@ -547,7 +547,9 @@ canvas.scene:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
 }
 @media (max-height: 700px) { #rail .nav .lbl { display: none; } #rail .nav { padding: 7px 0; } #rail .brand { margin: 2px 0 6px; } }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  /* gentler, not none: keep colour/opacity changes (they explain state), drop movement */
+  *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important;
+    transition-property: opacity, color, background-color, border-color, box-shadow, fill, stroke !important; transition-duration: 120ms !important; transition-delay: 0ms !important; }
   .btn:hover, button.chip:hover, label.chip:hover, .learn-btn:hover, .thumb:hover, .swatch:hover,
   :is(.card.click, button.card, a.card, .card[role="button"], .pcard, .step):hover { transform: none !important; }
 }
