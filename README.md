@@ -69,6 +69,8 @@ write.
 
 **Globe and Circles show storage shares.** Box size or arc angle is the item's share of the folder, clamped so tiny items stay visible, and labels show the true %. Click a folder and it flies to the centre and opens; click the centre to go back up.
 
+**Claude plan meter** (top bar, every view; also Control room and Settings › Plans & usage): your plan (e.g. *Ultra plan · Max 20×*), the % used of each limit Anthropic meters (5-hour session, weekly all-models, weekly per-model), a countdown to each reset, the tokens actually spent on this machine (Claude Code logs + Hermes sessions) and an estimate of the tokens left. Percent and reset times come from Anthropic's usage endpoint using Claude Code's own login (macOS Keychain or `~/.claude/.credentials.json`); the token goes to curl on stdin, is never logged, never returned to the page, never refreshed by Zorganic. Click the pill for the full card; ↻ Refresh usage asks again (otherwise once a minute).
+
 **🕐 Team** (or click the clock): agents as spheres wrapped in a 24 h calendar ring, with a week grid you click to set hours, timers, templates, shared calendars and spaces, Hierarchy vs Flat organisation, and a team channel. Every agent action goes through one rights gate; see [docs/PHASE3_5_TEAM_AND_SHARES.md](docs/PHASE3_5_TEAM_AND_SHARES.md).
 
 **Views:** 🌐 Globe · ◎ Circles · 🎞 Carousel (⇣ unrolls into the 2.5D list,
@@ -105,6 +107,9 @@ src/
   mesh.rs              15-persona roster, who/to/what/where/when/how/why events, mesh.jsonl
   flow.rs              swarm pipelines: real steps, hand-offs with reasons, rights-gated
   procs.rs proxy.rs    project dev servers; preview proxy that injects the inspector
+  subs.rs              Claude plan meter: Anthropic limits (% + resets) + local token counts, 5 h windows
+  missions.rs          (wiring in progress) headless agent missions: 17 experts, claude/hermes/codex runners, queue, worktrees
+  sources.rs           (wiring in progress) project sources: git repos, GitHub, Drive/OneDrive/iCloud folders, Notion
   http.rs              HTTP/1.1 parsing, Host/token guards, CSP responses, base64
   app.rs               platform-agnostic state machine (Action/Key/Text → state, Effects)
   fsindex.rs           storage discovery, index arena, parallel read_dir worker pool

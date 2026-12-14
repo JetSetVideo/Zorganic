@@ -173,7 +173,7 @@
       const calBtn = Z.views.calendar ? h('button', { class: 'chip', type: 'button', text: 'Open Calendar ›', onclick: () => Z.go('calendar') }) : null;
       Z.$('#view').append(h('div', { id: 'control', class: 'control', 'data-c': 'Control' },
         h('div', { class: 'span2 control-top' },
-          h('div', { id: 'now-slot' }),
+          h('div', { class: 'now-col' }, h('div', { id: 'now-slot' }), Z.planCard ? Z.planCard({ compact: true }) : null),
           card('Next', 'plane next-panel', 'WHEN', 'next — the coming 12 hours', null, [calBtn], nextHost)),
         card('Floor', 'plane floor-panel', 'WHO', 'is working — the swarm floor', 'A spinning cyan ring = working now. Packets fly from sender to receiver; the newest line says what was said. Drag to pan, pinch to zoom.', null, floorHost),
         card('Feed', 'well feed-panel', 'WHAT', 'happened — newest first', null, null, h('div', { id: 'feed', class: 'feed scroll' })),

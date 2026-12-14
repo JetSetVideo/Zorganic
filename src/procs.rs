@@ -18,6 +18,13 @@ const LOG_CAP: usize = 800;
 
 static GROUPS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
+/// Remember a process group so quitting the app stops it too.
+pub fn register_group(pgid: i32) {
+    if let Ok(mut g) = GROUPS.lock() {
+        g.push(pgid);
+    }
+}
+
 /// Stop every process group the app started (called on quit).
 pub fn kill_all() {
     // try_lock: may run from a signal handler, never block there

@@ -120,6 +120,8 @@
         kpi('Tokens this month', Z.num(tmon), null, meter(tmon, ai.budget_monthly, 'tokens this month vs monthly budget'), h('div', { class: 'set-kpi-n ' + fracCls(tmon, ai.budget_monthly), text: fracTxt(tmon, ai.budget_monthly) })),
         kpi('Pipeline compute', Z.secs((cp.seconds || 0) * 1000), `${Z.num(cp.runs)} runs${dev ? ` · ${dev} dev server${dev > 1 ? 's' : ''}` : ''}`),
         kpi('Data on disk', Z.bytes(st.data_bytes), `${Z.num(st.data_files)} files`)),
+      sub('Claude subscription', h('span', { class: 'muted small', text: 'live from Anthropic · same meter as the top bar' })),
+      Z.planCard ? Z.planCard({ flat: true }) : null,
       sub('Subscriptions', h('span', { class: 'muted small', text: 'one row per service entity (Graph)' })),
       subsTable(subs),
       sub('AI usage', ai.estimated ? est() : null),

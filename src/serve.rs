@@ -46,8 +46,10 @@ pub const DEFAULT_PORT: u16 = 7171;
 mod ext;
 use ext::{run_rec, run_rec_from, run_rec_json};
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const ASSETS: [(&str, &str, &str); 17] = [
+const ASSETS: [(&str, &str, &str); 19] = [
     ("/app.css", "text/css; charset=utf-8", include_str!("../web/app.css")),
+    ("/plan.css", "text/css; charset=utf-8", include_str!("../web/plan.css")),
+    ("/plan.js", "text/javascript; charset=utf-8", include_str!("../web/plan.js")),
     ("/calendar.css", "text/css; charset=utf-8", include_str!("../web/calendar.css")),
     ("/studio.css", "text/css; charset=utf-8", include_str!("../web/studio.css")),
     ("/nav.css", "text/css; charset=utf-8", include_str!("../web/nav.css")),
@@ -738,6 +740,7 @@ impl Server {
             ("GET", "/api/learn") => Response::json(self.learn_profile().to_pretty()),
             ("POST", "/api/learn") => self.learn_post(&body()),
             ("GET", "/api/usage") => Response::json(self.usage_json().to_pretty()),
+            ("GET", "/api/claude/plan") => Response::json(crate::subs::plan_status(req.param("refresh").is_some()).to_pretty()),
             ("POST", "/api/subscription") => self.subscription_post(&body()),
             ("GET", "/api/project/changes") => self.changes(req),
             ("POST", "/api/ai/config") => self.ai_config(&body()),

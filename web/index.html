@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/calendar.css">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/settings.css">
+<link rel="stylesheet" href="/plan.css">
 </head>
 <body>
 <div id="shell" data-c="Shell">
@@ -32,6 +33,7 @@
     <header id="top" class="plane" data-c="Shell/TopBar">
       <div class="where-block"><div class="wlabel">WHERE</div><h1 id="view-title">Control room</h1></div>
       <div id="top-extra"></div>
+      <div id="plan-pill" class="plan-pill-slot" data-c="Shell/ClaudePlan"></div>
       <div class="who-block" data-c="Shell/Who"><div class="wlabel">WHO · you</div><button id="me" class="me"></button></div>
       <div class="when-block"><div class="wlabel">WHEN</div><div id="clock" class="mono"></div></div>
       <div id="status" class="pill" aria-live="polite"></div>
@@ -44,6 +46,7 @@
 <script src="/core.js"></script>
 <script src="/panzoom.js"></script>
 <script src="/chips.js"></script>
+<script src="/plan.js"></script>
 <script src="/scene.js"></script>
 <script src="/control.js"></script>
 <script src="/swarm.js"></script>

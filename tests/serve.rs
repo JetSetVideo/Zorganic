@@ -92,7 +92,7 @@ fn guards_and_one_page_for_everything() {
     assert_eq!(srv.handle(&req("GET", "/api/state", "127.0.0.1:7999", None, "")).status, 403, "token required");
     assert_eq!(srv.handle(&req("GET", "/api/state", "evil.example:7999", Some(&tok), "")).status, 403, "DNS rebinding");
     assert_eq!(srv.handle(&req("GET", "/api/state", "127.0.0.1:7999", Some("nope"), "")).status, 403);
-    for a in ["/core.js", "/panzoom.js", "/chips.js", "/scene.js", "/control.js", "/swarm.js", "/graph.js", "/studio.js", "/calendar.js", "/views.js", "/settings.js", "/boot.js", "/app.css", "/nav.css", "/calendar.css", "/studio.css", "/settings.css"] {
+    for a in ["/core.js", "/panzoom.js", "/chips.js", "/scene.js", "/control.js", "/swarm.js", "/graph.js", "/studio.js", "/calendar.js", "/views.js", "/settings.js", "/boot.js", "/app.css", "/nav.css", "/calendar.css", "/studio.css", "/settings.css", "/plan.js", "/plan.css"] {
         assert_eq!(srv.handle(&req("GET", a, "127.0.0.1:7999", None, "")).status, 200, "{a}");
     }
     assert_eq!(call(&mut srv, "POST", "/api/snap", "{}").0, 501, "window capture only inside the app window");
