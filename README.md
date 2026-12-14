@@ -38,7 +38,7 @@ Requires macOS and a Rust toolchain that supports edition 2024.
 ```sh
 cargo run --release                 # open the Zorganic window (everything in one app)
 ./scripts/bundle.sh && open dist/Zorganic.app
-cargo test --release                # 127 #[test] functions: 111 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
+cargo test --release                # 145 #[test] functions: 129 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
 ```
 
 | Mode | Command |
