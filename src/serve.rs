@@ -747,6 +747,11 @@ impl Server {
     }
 
     fn route(&mut self, req: &Request) -> Response {
+        // The ICS feed is reached through a user-chosen tunnel (foreign Host
+        // header); its 256-bit path secret is the guard. Bind stays 127.0.0.1.
+        if req.method == "GET" && req.path.starts_with("/cal/") {
+            return self.cal_feed(req);
+        }
         if !http::host_allowed(req.header("host"), self.port) {
             return Response::error(403, "host not allowed");
         }
@@ -836,6 +841,8 @@ impl Server {
             ("GET", "/api/schedule") => self.schedule(req),
             ("POST", "/api/plan") => self.plan_post(&body()),
             ("POST", "/api/plan/delete") => self.plan_delete(&body()),
+            ("POST", "/api/calendar/accent") => self.cal_accent_post(&body()),
+            ("POST", "/api/calendar/feed") => self.cal_feed_regen(),
             ("POST", "/api/agent/model") => self.agent_model(&body()),
             ("GET", "/api/learn") => Response::json(self.learn_profile().to_pretty()),
             ("POST", "/api/learn") => self.learn_post(&body()),
@@ -906,6 +913,7 @@ impl Server {
                     ("secret_shield_hook", Json::Bool(hook)),
                 ]),
             ),
+            ("calendar", ext::cal_state(&self.app.paths.root)),
             ("uptime_s", Json::Num(self.started.elapsed().as_secs() as f64)),
         ])
     }

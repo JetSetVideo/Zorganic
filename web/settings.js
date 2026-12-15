@@ -6,6 +6,11 @@
 'use strict';
 (() => {
   const { h } = Z;
+  // Calendar accent: CSS var on :root, mirrored in localStorage for an instant first paint.
+  const CAL_ACCENT_LS = 'zorganic.cal.accent';
+  const applyCalAccent = (hex) => { if (/^#[0-9a-f]{6}$/i.test(hex || '')) { document.documentElement.style.setProperty('--cal-accent', hex); try { localStorage.setItem(CAL_ACCENT_LS, hex); } catch (_) {} } };
+  Z.applyCalAccent = applyCalAccent;
+  try { applyCalAccent(localStorage.getItem(CAL_ACCENT_LS)); } catch (_) {}
   const S = { root: null, main: null, nav: null, secs: {}, active: null, data: {}, q: '', hits: [], lock: 0, raf: 0 };
   const LS_KEY = 'zorganic.settings.section';
 
@@ -108,6 +113,7 @@
   const SECTIONS = [
     { id: 'you', group: 'general', icon: '●', title: 'Active user', state: true, words: 'user person switch' },
     { id: 'appearance', group: 'appearance', icon: '◐', title: 'Design variant', state: true, wide: true, words: 'theme density accent colour color variant' },
+    { id: 'calendar', group: 'appearance', icon: '▦', title: 'Calendar & Google Calendar', state: true, wide: true, words: 'calendar accent colour color google ics feed subscribe tunnel export download' },
     { id: 'shortcuts', group: 'shortcuts', icon: '⌨', title: 'Keyboard shortcuts', words: 'keys hotkey alt aim enter escape' },
     { id: 'ai', group: 'aikeys', icon: '⚿', title: 'AI provider & key', state: true, wide: true, words: 'api key keychain provider model endpoint anthropic openai openrouter rag' },
     { id: 'plans', group: 'plansg', icon: '◫', title: 'Plans & usage', keys: ['usage'], wide: true, words: 'subscriptions billing cost budget tokens consumption compute storage disk calls' },
@@ -125,7 +131,7 @@
     ['⌘/Ctrl + Enter', 'Submit in dialogs and composers'],
     ['Enter (in search)', 'Jump to the first matching setting'],
   ];
-  const BODY = { plans: secPlans, you: secGeneral, appearance: secAppearance, shortcuts: secShortcuts, ai: secAI, models: secModels, learning: secLearn, hardware: secHardware, boundaries: secBoundaries, security: secSecurity };
+  const BODY = { calendar: secCalendar, plans: secPlans, you: secGeneral, appearance: secAppearance, shortcuts: secShortcuts, ai: secAI, models: secModels, learning: secLearn, hardware: secHardware, boundaries: secBoundaries, security: secSecurity };
 
   // ── (1) Plans & usage ──
   async function secPlans() {
@@ -305,6 +311,47 @@
         h('td', {}, Z.statusChip(r.ok ? 'ok' : 'error')),
         h('td', {}, r.bundle ? h('button', { class: 'btn set-link', type: 'button', title: r.bundle, text: 'open bundle →', onclick: () => { Z.studioBundle = r.bundle; Z.track('reach', 'settings/plans/open-bundle'); Z.go('studio'); } }) : h('span', { class: 'muted', text: '—' })))))),
       rec.length > 50 ? hint(`Showing the newest 50 of ${Z.num(rec.length)}.`) : null);
+  }
+
+  // ── Calendar accent + ICS feed for Google Calendar ──
+  function secCalendar() {
+    const c = (Z.state && Z.state.calendar) || {};
+    applyCalAccent(c.accent);
+    const colour = h('input', { type: 'color', class: 'set-in set-calcolour', value: c.accent || c.accent_default || '#06b6d4', 'aria-label': 'calendar accent colour' });
+    const cmsg = h('span', { class: 'set-msg', role: 'status', 'aria-live': 'polite' });
+    colour.addEventListener('input', () => applyCalAccent(colour.value));
+    colour.addEventListener('change', async () => {
+      applyCalAccent(colour.value); cmsg.textContent = 'saving…'; cmsg.className = 'set-msg';
+      try { await Z.api('/api/calendar/accent', { accent: colour.value }); await Z.refreshState(); cmsg.textContent = '✓ saved'; cmsg.className = 'set-msg ok-text'; }
+      catch (e) { cmsg.textContent = '✕ ' + reason(e); cmsg.className = 'set-msg fail-text'; }
+    });
+    const reset = h('button', { class: 'btn', type: 'button', text: 'Default', onclick: () => { colour.value = (c.accent_default || '#06B6D4').toLowerCase(); colour.dispatchEvent(new Event('change')); } });
+    const box = h('div', { class: 'set-calfeed' });
+    const paintFeed = (path) => {
+      if (!path) { box.replaceChildren(h('span', { class: 'muted small', text: 'No feed URL yet.' }), regen('Create feed URL')); return; }
+      const url = location.origin + path;
+      const out = h('input', { type: 'text', class: 'set-in mono set-calurl', readonly: true, value: url, size: 48, 'aria-label': 'calendar feed URL', onfocus: (e) => e.target.select() });
+      const copy = h('button', { class: 'btn', type: 'button', text: 'Copy', onclick: async () => { try { await navigator.clipboard.writeText(url); copy.textContent = '✓ copied'; } catch (_) { out.select(); copy.textContent = 'press ⌘/Ctrl+C'; } setTimeout(() => { copy.textContent = 'Copy'; }, 1600); } });
+      const dl = h('a', { class: 'btn', href: path + '?download=1', download: 'zorganic.ics', text: 'Download .ics' });
+      box.replaceChildren(out, copy, dl, regen('Regenerate'));
+    };
+    function regen(text) {
+      const b = h('button', { class: 'btn' + (text === 'Regenerate' ? ' set-danger' : ' primary'), type: 'button', text, title: text === 'Regenerate' ? 'New secret — the old URL stops working everywhere' : 'Generate a secret feed URL' });
+      b.addEventListener('click', async () => {
+        if (text === 'Regenerate' && !confirm('Generate a new URL? Calendars subscribed to the old one stop updating.')) return;
+        b.disabled = true;
+        try { const r = await Z.api('/api/calendar/feed', {}); await Z.refreshState(); paintFeed(r.feed_path); }
+        catch (e) { b.disabled = false; b.textContent = '✕ ' + reason(e); }
+      });
+      return b;
+    }
+    paintFeed(c.feed_path);
+    return [
+      h('div', { class: 'set-formgrid' }, field('Calendar accent', colour, [reset, cmsg], { keys: 'colour color calendar' })),
+      sub('Google Calendar', h('span', { class: 'muted small', text: 'read-only ICS feed of plans + running AI work' })),
+      field('Feed URL', box, [], { keys: 'google ics feed subscribe' }),
+      hint('Zorganic only listens on 127.0.0.1, so Google’s servers cannot reach this URL as-is. Either (a) Download .ics and import it in Google Calendar › Settings › Import & export (a one-time snapshot), or (b) expose just this port through a tunnel you control — ssh -R, cloudflared or Tailscale Funnel — and add the tunnel URL with the same /cal/… path in Google Calendar › Other calendars › From URL. Google refreshes subscribed feeds every few hours. Anyone with the URL can read the feed; Regenerate revokes it. Details: docs/CALENDAR.md.'),
+    ];
   }
 
   // ── (2) You & design variant ──

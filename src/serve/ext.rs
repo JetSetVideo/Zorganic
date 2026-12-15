@@ -8,6 +8,55 @@ use crate::app::Action;
 use crate::schedule::{OrderRec, Plan, RunRec, StepRec};
 
 pub const MODEL_NONE: &str = "none — runs commands only";
+/// Default calendar accent (the app's "live" cyan, `--cyan` in app.css).
+pub const CAL_ACCENT_DEFAULT: &str = "#06B6D4";
+/// Calendar UI settings file in the data dir (`{"accent": "#rrggbb"}`).
+pub const CAL_SETTINGS_FILE: &str = "calendar.json";
+/// ICS feed secret file in the data dir (0600, 64 hex chars).
+pub const CAL_FEED_SECRET_FILE: &str = "calendar_feed.secret";
+/// UID host part of feed events (stable per install).
+pub const CAL_UID_HOST: &str = "zorganic.local";
+
+/// Fixed UTC offset (seconds) of the server's local time at `t`; the
+/// recurrence `days` filter uses the offset at the plan's start.
+pub fn plan_offset(t: f64) -> i64 {
+    crate::clock::local(t.max(0.0) as u64).gmtoff as i64
+}
+
+/// `#rrggbb` (case-insensitive) → normalised lowercase, else `None`.
+pub fn hex_colour(s: &str) -> Option<String> {
+    let h = s.trim().strip_prefix('#')?;
+    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{}", h.to_ascii_lowercase()))
+}
+
+/// Calendar accent stored in the data dir, or the default.
+pub fn cal_accent(root: &Path) -> String {
+    std::fs::read_to_string(root.join(CAL_SETTINGS_FILE)).ok().and_then(|t| json::parse(&t).ok()).and_then(|j| j.get("accent").and_then(Json::as_str).and_then(hex_colour)).unwrap_or_else(|| CAL_ACCENT_DEFAULT.to_ascii_lowercase())
+}
+
+/// The current ICS feed secret, if one was generated and is well-formed.
+pub fn cal_feed_secret(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join(CAL_FEED_SECRET_FILE)).ok().map(|s| s.trim().to_string()).filter(|s| schedule::feed_secret_ok(s))
+}
+
+/// Write `text` to `path` with mode 0600 (created or truncated).
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    f.write_all(text.as_bytes())
+}
+
+/// What `/api/state` exposes under `calendar`.
+pub fn cal_state(root: &Path) -> Json {
+    let secret = cal_feed_secret(root);
+    Json::obj(vec![
+        ("accent", Json::Str(cal_accent(root))),
+        ("accent_default", Json::str(CAL_ACCENT_DEFAULT)),
+        ("feed_path", secret.map_or(Json::Null, |s| Json::Str(format!("/cal/{s}.ics")))),
+    ])
+}
 
 // ───────────────────────────── run records ─────────────────────────────
 
@@ -181,6 +230,7 @@ impl Server {
                 ("agents", Json::Arr(agents)),
                 ("items", Json::Arr(items.iter().map(schedule::Item::to_json).collect())),
                 ("plans", Json::Arr(self.plans.iter().map(Plan::to_json).collect())),
+                ("occurrences", Json::Arr(schedule::occurrences(&self.plans, from, to, &plan_offset, schedule::MAX_OCCURRENCES).iter().map(schedule::Occ::to_json).collect())),
                 ("models", Json::Arr(models.iter().map(|m| Json::str(m)).collect())),
             ])
             .to_pretty(),
@@ -198,7 +248,10 @@ impl Server {
             return Response::error(403, &e);
         }
         let id = j.get("id").and_then(Json::as_f64).map(|v| v as u64).filter(|v| *v > 0).unwrap_or_else(|| self.plans.iter().map(|p| p.id).max().unwrap_or(0) + 1);
-        let p = Plan { id, agent: agent.clone(), title: s("title"), project: s("project"), start: n("start"), minutes: n("minutes"), why: s("why"), by: self.user.clone(), created: unix_now() as f64, deleted: false, folders: schedule::folders_of(j) };
+        let p = Plan { id, agent: agent.clone(), title: s("title"), project: s("project"), start: n("start"), minutes: n("minutes"), why: s("why"), by: self.user.clone(), created: unix_now() as f64, deleted: false, folders: schedule::folders_of(j), kind: schedule::kind_of(j), with: s("with"), repeat: schedule::Repeat::from_json(j.get("repeat")) };
+        if !p.with.is_empty() && self.graph.get(&p.with).is_none_or(|e| e.kind != Kind::Agent) {
+            return Response::error(400, "unknown agent in `with`");
+        }
         if let Err(e) = p.validate(unix_now() as f64) {
             return Response::error(400, &e);
         }
@@ -214,6 +267,74 @@ impl Server {
         let user = self.user.clone();
         self.emit(Event::sys(&user, &agent, "calendar", &what, "calendar drag", &p.why, "info"));
         Response::json(p.to_json().to_pretty())
+    }
+
+    // ───────────────────────── calendar settings & ICS ─────────────────────────
+
+    /// POST /api/calendar/accent {accent: "#rrggbb"}
+    pub(super) fn cal_accent_post(&mut self, j: &Json) -> Response {
+        let Some(c) = j.get("accent").and_then(Json::as_str).and_then(hex_colour) else { return Response::error(400, "accent must be #rrggbb") };
+        if let Err(e) = self.may_edit(None) {
+            return Response::error(403, &e);
+        }
+        let root = self.app.paths.root.clone();
+        if let Err(e) = std::fs::write(root.join(CAL_SETTINGS_FILE), Json::obj(vec![("accent", Json::str(&c))]).to_pretty()) {
+            return Response::error(500, &format!("save: {e}"));
+        }
+        Response::json(cal_state(&root).to_pretty())
+    }
+
+    /// POST /api/calendar/feed — (re)generate the ICS feed secret; the old URL stops working.
+    pub(super) fn cal_feed_regen(&mut self) -> Response {
+        if let Err(e) = self.may_edit(None) {
+            return Response::error(403, &e);
+        }
+        let secret = match crate::crypto::random_bytes::<32>() {
+            Ok(b) => crate::crypto::hex(&b),
+            Err(e) => return Response::error(500, &format!("random: {e}")),
+        };
+        let root = self.app.paths.root.clone();
+        if let Err(e) = write_private(&root.join(CAL_FEED_SECRET_FILE), &secret) {
+            return Response::error(500, &format!("save: {e}"));
+        }
+        let user = self.user.clone();
+        self.emit(Event::sys(&user, &user, "calendar", "generated a new calendar feed URL", "settings", "the old .ics URL no longer works", "warn"));
+        Response::json(cal_state(&root).to_pretty())
+    }
+
+    /// GET /cal/<secret>.ics — the secret in the path is the only credential
+    /// (calendar clients cannot send our token header). `download=1` asks the
+    /// browser to save it as a file.
+    pub(super) fn cal_feed(&self, req: &Request) -> Response {
+        let given = req.path.strip_prefix("/cal/").and_then(|p| p.strip_suffix(".ics")).unwrap_or("");
+        let ok = cal_feed_secret(&self.app.paths.root).is_some_and(|s| schedule::feed_secret_ok(given) && http::token_eq(given, &s));
+        if !ok {
+            return Response::error(404, "not found");
+        }
+        let now = unix_now() as f64;
+        let g = &self.graph;
+        let name_of = |id: &str| g.get(id).map_or_else(|| id.to_string(), |e| e.name.clone());
+        let live: Vec<schedule::LiveWork> = self
+            .runs
+            .iter()
+            .filter(|r| r.status == "running")
+            .flat_map(|r| {
+                let rr = run_rec(r);
+                let pname = g.name_of(&r.project).to_string();
+                rr.steps
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.status == "running" && s.started > 0.0)
+                    .map(move |(i, s)| schedule::LiveWork { uid: format!("run-{}-step-{}", rr.id, i + 1), agent: s.persona.clone(), title: s.title.clone(), start: s.started, end: now.max(s.started + 60.0), description: format!("running now · project: {pname}\nswarm run #{} step {}", rr.id, i + 1) })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let ics = schedule::ics_calendar(&self.plans, &live, &name_of, &plan_offset, CAL_UID_HOST, now);
+        let mut r = Response::bytes("text/calendar; charset=utf-8", ics.into_bytes());
+        if req.param("download").is_some() {
+            r.headers.push(("Content-Disposition", "attachment; filename=\"zorganic.ics\"".into()));
+        }
+        r
     }
 
     pub(super) fn plan_delete(&mut self, j: &Json) -> Response {

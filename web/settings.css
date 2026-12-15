@@ -214,3 +214,8 @@ tr.set-hit td { background: color-mix(in srgb, var(--amber) 7%, transparent); }
 .set-keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
 .set-keyrow { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg2); }
 .set-keyrow .set-kbd { min-width: 110px; text-align: center; }
+
+/* Calendar accent + ICS feed */
+.set-calcolour { width: 44px; height: 28px; padding: 2px; cursor: pointer; }
+.set-calfeed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.set-calurl { flex: 1 1 320px; min-width: 0; font-size: var(--fs-s); }
