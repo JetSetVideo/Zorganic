@@ -749,7 +749,7 @@ pub fn seed(inp: &SeedInputs) -> Graph {
     let _ = g.link(Edge::new(&user_id, Rel::Owns, &swarm_id, "created the expert swarm"));
     let _ = g.link(Edge::new(&user_id, Rel::Manages, &swarm_id, "assigns its work"));
     for s in ids(&g, Kind::Storage) {
-        let _ = g.link(Edge::new(&dev_id, Rel::Contains, &s, "mounted on this Mac"));
+        let _ = g.link(Edge::new(&dev_id, Rel::Contains, &s, if cfg!(target_os = "macos") { "mounted on this Mac" } else { "mounted on this PC" }));
     }
     for s in ids(&g, Kind::Software) {
         let declared = g.get(&s).is_some_and(|e| e.prov == Prov::Declared);

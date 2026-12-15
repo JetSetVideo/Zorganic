@@ -87,7 +87,7 @@
   }
   function sendToAgent(el) {
     try { localStorage.setItem(PREFILL_KEY, JSON.stringify(prefillFor(el))); } catch (e) { /* storage disabled */ }
-    unfocus(); Z.go('duo'); applyPrefillWhenReady(Date.now() + PREFILL_WAIT_MS);
+    unfocus(); Z.go('terminal'); // terminal.js reads zorganic.duo.prefill itself
   }
   // Fill the Duo "new" form when it is (or becomes) visible; the key stays for duo to consume otherwise.
   function applyPrefillWhenReady(deadline) {

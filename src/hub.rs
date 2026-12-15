@@ -120,6 +120,10 @@ pub fn init(data_root: &Path) {
     }
     if !root.join("registry.json").exists() {
         write_json(&root.join("registry.json"), &default_registry());
+    } else if let Some(mut reg) = read_json(&root.join("registry.json")) {
+        if migrate_registry(&mut reg) {
+            write_json(&root.join("registry.json"), &reg);
+        }
     }
     if !root.join("templates.json").exists() {
         write_json(&root.join("templates.json"), &default_templates());
@@ -203,8 +207,57 @@ fn entry(kind: &str, name: &str, url: &str, plan: &str, provider: &str, env: &st
         ("provider", s(provider)),
         ("env", s(env)),
         ("machine", s("")),
+        ("function", s(function_of(name, kind))),
         ("notes", s(notes)),
     ])
+}
+
+/// Name fragment → what the service does for the owner (the FUNCTION tag the
+/// UI shows with an icon). First match wins; machines by kind.
+const FUNCTIONS: &[(&str, &str)] = &[
+    ("notion", "notes"),
+    ("telegram", "messaging"),
+    ("github", "code"),
+    ("onedrive", "storage"),
+    ("google drive", "storage"),
+    ("vercel", "hosting"),
+    ("personal site", "hosting"),
+    ("claude", "llm"),
+    ("anthropic", "llm"),
+    ("opencode", "llm"),
+    ("openrouter", "llm"),
+    ("gemini", "llm"),
+];
+
+pub fn function_of(name: &str, kind: &str) -> &'static str {
+    if kind == "machine" {
+        return "machine";
+    }
+    let l = name.to_lowercase();
+    FUNCTIONS.iter().find(|(k, _)| l.contains(k)).map_or("other", |(_, f)| f)
+}
+
+/// Fill missing `function` tags and fix contract kinds by name (OpenCode Go
+/// is a monthly subscription). Returns true when something changed.
+fn migrate_registry(reg: &mut Json) -> bool {
+    let mut changed = false;
+    if let Json::Obj(pairs) = reg {
+        if let Some((_, Json::Arr(items))) = pairs.iter_mut().find(|p| p.0 == "entries") {
+            for e in items.iter_mut() {
+                let name = str_of(e, "name").to_string();
+                let kind = str_of(e, "kind").to_string();
+                if str_of(e, "function").is_empty() {
+                    set(e, "function", s(function_of(&name, &kind)));
+                    changed = true;
+                }
+                if name.to_lowercase().contains("opencode go") && kind != "subscription" {
+                    set(e, "kind", s("subscription"));
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn default_registry() -> Json {
@@ -226,8 +279,8 @@ fn default_registry() -> Json {
                 entry("subscription", "Google Drive", "https://drive.google.com", "", "", "", "Not mounted on Ubuntu yet: `rclone config` → new remote 'gdrive'."),
                 entry("website", "Personal site (page_perso)", "https://maximilien-pelletier.vercel.app", "Vercel", "", "", "Repo JetSetVideo/page_perso → ~/Desktop/page_perso"),
                 entry("website", "Vercel dashboard", "https://vercel.com/dashboard", "", "", "", "Hosts the personal site."),
-                obj(vec![("id", s("mac-m1")), ("kind", s("machine")), ("name", s("Mac M1")), ("url", s("")), ("plan", s("")), ("ssh", s("")), ("notes", s("Set ssh to user@host (key auth) so Zorganic can see its models and Hermes config."))]),
-                obj(vec![("id", s("this-pc")), ("kind", s("machine")), ("name", s(&format!("Ubuntu PC ({host})"))), ("url", s("")), ("plan", s("")), ("ssh", s("local")), ("notes", s("RTX 3070 8 GB."))]),
+                obj(vec![("id", s("mac-m1")), ("kind", s("machine")), ("name", s("Mac M1")), ("url", s("")), ("plan", s("")), ("ssh", s("")), ("function", s("machine")), ("notes", s("Set ssh to user@host (key auth) so Zorganic can see its models and Hermes config."))]),
+                obj(vec![("id", s("this-pc")), ("kind", s("machine")), ("name", s(&format!("Ubuntu PC ({host})"))), ("url", s("")), ("plan", s("")), ("ssh", s("local")), ("function", s("machine")), ("notes", s("RTX 3070 8 GB."))]),
             ]),
         ),
         (
@@ -1486,6 +1539,58 @@ pub fn status() -> Json {
     obj(vec![("jobs", Json::Arr(jobs)), ("improving", Json::Arr(improving().iter().map(|i| s(i)).collect())), ("dir", s(&dir().to_string_lossy()))])
 }
 
+// ═══════════════════════════════ next work ═══════════════════════════════
+
+/// How far ahead /api/hub/next looks for planned blocks, and how many it lists.
+const NEXT_HORIZON_SECS: f64 = 7.0 * 86400.0;
+const NEXT_MAX_ITEMS: usize = 8;
+
+fn next_item(kind: &str, who: &str, what: &str, project: &str, start: f64, minutes: f64, running: bool) -> Json {
+    obj(vec![("kind", s(kind)), ("who", s(who)), ("what", s(what)), ("project", s(project)), ("start", n(start)), ("minutes", n(minutes)), ("running", Json::Bool(running))])
+}
+
+/// Running swarms (hub/swarm/*/swarm.json with status running).
+fn running_swarms() -> Vec<Json> {
+    let Ok(it) = fs::read_dir(dir().join("swarm")) else { return vec![] };
+    it.flatten()
+        .filter_map(|e| read_json(&e.path().join("swarm.json")))
+        .filter(|j| str_of(j, "status") == "running")
+        .map(|j| {
+            let who = str_of(&j, "speaking").to_string();
+            let repo = str_of(&j, "repo").rsplit('/').next().unwrap_or("").to_string();
+            next_item("swarm", if who.is_empty() { "swarm" } else { &who }, str_of(&j, "title"), &repo, j.get("created").and_then(Json::as_f64).unwrap_or(0.0), 0.0, true)
+        })
+        .collect()
+}
+
+/// Planned calendar blocks still ahead (or in progress) from plans.jsonl.
+fn planned_blocks(now: f64) -> Vec<Json> {
+    let root = dir().parent().map(Path::to_path_buf).unwrap_or_default();
+    let lines: Vec<Json> = fs::read_to_string(root.join("plans.jsonl")).unwrap_or_default().lines().filter_map(|l| json::parse(l).ok()).collect();
+    crate::schedule::fold_plans(&lines)
+        .into_iter()
+        .filter(|p| !p.deleted && p.start + p.minutes * 60.0 > now && p.start < now + NEXT_HORIZON_SECS)
+        .map(|p| next_item("plan", &p.agent, &p.title, &p.project, p.start, p.minutes, p.start <= now))
+        .collect()
+}
+
+/// The next agent work: running duos and swarms first, then planned blocks by start.
+pub fn next_work(now: f64) -> Json {
+    let duos = list_duos().into_iter().filter(|d| str_of(d, "status") == "running").map(|d| {
+        // the agent whose turn is next is the one working
+        let who = d.get(str_of(&d, "next")).map(|a| str_of(a, "name").to_string()).unwrap_or_else(|| "duo".into());
+        let project = str_of(&d, "workdir").rsplit('/').next().unwrap_or("").to_string();
+        next_item("duo", &who, str_of(&d, "title"), &project, d.get("created").and_then(Json::as_f64).unwrap_or(now), 0.0, true)
+    });
+    let mut items: Vec<Json> = duos.chain(running_swarms()).collect();
+    let mut plans = planned_blocks(now);
+    plans.sort_by(|a, b| a.get("start").and_then(Json::as_f64).unwrap_or(0.0).total_cmp(&b.get("start").and_then(Json::as_f64).unwrap_or(0.0)));
+    items.extend(plans);
+    items.truncate(NEXT_MAX_ITEMS);
+    let next = items.first().cloned().unwrap_or(Json::Null);
+    obj(vec![("now", n(now)), ("next", next), ("items", Json::Arr(items))])
+}
+
 /// `/api/hub/...` → (status, json text)
 pub fn route(method: &str, path: &str, param: &dyn Fn(&str) -> Option<String>, body: &Json) -> (u16, String) {
     let force = param("refresh").is_some();
@@ -1496,6 +1601,7 @@ pub fn route(method: &str, path: &str, param: &dyn Fn(&str) -> Option<String>, b
     };
     match (method, path) {
         ("GET", "/api/hub/status") => ok(status()),
+        ("GET", "/api/hub/next") => ok(next_work(now() as f64)),
         ("GET", "/api/hub/accounts") => ok(accounts(force)),
         ("POST", "/api/hub/registry") => res(registry_post(body)),
         ("GET", "/api/hub/machines") => ok(machines(force)),
@@ -1570,6 +1676,19 @@ mod tests {
         let m = build_msg("me", "you", &obj(vec![("text", s("hi")), ("file", obj(vec![("name", s("a/b.txt")), ("text", s("t"))]))])).unwrap();
         assert_eq!(str_of(m.get("file").unwrap(), "name"), "b.txt");
         assert_eq!(str_of(&m, "status"), "queued");
+    }
+
+    #[test]
+    fn function_tags_and_migration() {
+        assert_eq!(function_of("Notion", "api"), "notes");
+        assert_eq!(function_of("OpenCode Go", "subscription"), "llm");
+        assert_eq!(function_of("Mac M1", "machine"), "machine");
+        let mut reg = obj(vec![("entries", Json::Arr(vec![obj(vec![("name", s("OpenCode Go")), ("kind", s("api"))])]))]);
+        assert!(migrate_registry(&mut reg));
+        let Some(Json::Arr(e)) = reg.get("entries") else { panic!() };
+        assert_eq!(str_of(&e[0], "kind"), "subscription");
+        assert_eq!(str_of(&e[0], "function"), "llm");
+        assert!(!migrate_registry(&mut reg));
     }
 
     #[test]

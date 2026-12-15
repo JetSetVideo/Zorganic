@@ -35,7 +35,22 @@
     ['tool',    /zorganic|cognee|chatdev|scrapper|datamanager|notion workspace|k0dx/i],
   ];
   /** Sizes (px) for dials and the carousel geometry. */
-  const SIZES = { dialFront: 100, dialSide: 64, thumb: 26, spread1: 300, spreadN: 96, depth: 70, tilt: 30, sideFade: 0.16 };
+  const SIZES = { dialFront: 92, dialSide: 46, thumb: 26, spread1: 226, spreadN: 56, depth: 60, tilt: 28, sideFade: 0.1, visible: 4.6 };
+  /** GitHub sync badge per projmeta state: [css tone, text(st)]. */
+  const SYNC = {
+    ok:     ['ok',   () => '✓ on GitHub, up to date'],
+    ahead:  ['warn', (st) => `↑ ${st.ahead} local commit${st.ahead === 1 ? '' : 's'} not pushed`],
+    behind: ['info', () => '↓ GitHub newer — pull'],
+    none:   ['mute', () => 'not on GitHub'],
+    third:  ['third', (st) => `third-party repo · ${st.owner}`],
+  };
+  /** Project roles (projmeta.rs): key, short label, long hint, glyph. */
+  const ROLES = [
+    ['active',   'Active',      'Active — agents work on it',               '●'],
+    ['product',  'Product',     "Product — keep updated, don't touch",      '🔒'],
+    ['readonly', 'Third-party', 'Third-party — read only',                  '👁'],
+  ];
+  const HOME_RE = /^\/(home|Users)\/[^/]+/;
 
   // ───────────── category: small pure functions ─────────────
   /** Name, note, the last two path segments (never the home dir: it holds the user name) and the repo name (not the owner). */
@@ -75,9 +90,9 @@
       g.append(h('svg:path', { d: look.glyph, fill: 'none', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: `translate(${c - 12 * k} ${c - 12 * k}) scale(${k})` }));
     } else {
       g.append(h('svg:text', { x: c, y: c, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'pi-mono', 'font-size': (size * 0.36).toFixed(1), fill: '#fff' }, Z.monogram(name)));
-      const b = size * 0.34, k = b / 24 * 0.7, bx = size - b * 0.82, by = size - b * 0.82;
-      g.append(h('svg:circle', { cx: bx, cy: by, r: b / 2, fill: hsl(look, 16), stroke: hsl(look, 70), 'stroke-width': 1.25 }));
-      g.append(h('svg:path', { d: look.glyph, fill: 'none', stroke: hsl(look, 82), 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: `translate(${bx - 12 * k} ${by - 12 * k}) scale(${k})` }));
+      const b = size * 0.42, k = b / 24 * 0.66, bx = size - b * 0.72, by = size - b * 0.72;
+      g.append(h('svg:circle', { cx: bx, cy: by, r: b / 2, fill: hsl(look, 20), stroke: hsl(look, 78), 'stroke-width': 1.4 }));
+      g.append(h('svg:path', { d: look.glyph, fill: 'none', stroke: '#fff', 'stroke-width': 2.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: `translate(${bx - 12 * k} ${by - 12 * k}) scale(${k})` }));
     }
     return g;
   }
@@ -90,6 +105,19 @@
   };
   const S = Z.Sources = { data: null, byKey: new Map(), acts: new Map(), subs: new Set(), timer: 0, fast: 0 };
   const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** projmeta: GitHub status + roles, keyed by local path. */
+  const M = Z.ProjMeta = { repos: {}, roles: {}, subs: new Set() };
+  M.load = async function load() {
+    try { const [st, ro] = await Promise.all([Z.api('/api/pm/status'), Z.api('/api/pm/roles')]); M.repos = st.repos || {}; M.roles = ro.roles || {}; if (st.busy) setTimeout(M.load, 5000); } catch (e) { console.warn('projmeta', e); }
+    for (const fn of M.subs) fn();
+  };
+  M.setRole = async function setRole(path, role) {
+    M.roles[path] = role; for (const fn of M.subs) fn();
+    try { const ro = await Z.api('/api/pm/role', { path, role }); M.roles = ro.roles || M.roles; } catch (e) { console.warn(e); }
+    for (const fn of M.subs) fn();
+  };
+  const roleOf = (p) => (p.path && M.roles[p.path]) || (p.origin === 'github' && p.github && !p.github.toLowerCase().startsWith('jetsetvideo/') ? 'readonly' : 'active');
+  const tildePath = (path) => (path || '').replace(HOME_RE, '~');
 
   // ───────────── data ─────────────
   S.load = async function load(force) {
@@ -201,17 +229,36 @@
   const fmtCount = (n) => n.toLocaleString();
 
   /** Front-card body: facts grid, recent activity, actions (pure → nodes). */
+  /** GitHub sync badge for a project (null when unknown). */
+  function syncBadge(p, repos = M.repos, sync = SYNC) {
+    const st = p.path ? repos[p.path] : null;
+    if (!st) return p.origin === 'github' ? h('span', { class: 'pm-badge pm-ok', text: 'on GitHub only' }) : null;
+    const [tone, text] = sync[st.state] || sync.none;
+    const tip = [st.github && `github.com/${st.github}`, st.pushed_t ? `last push ${Z.ago(st.pushed_t)}` : '', st.dirty ? `${st.dirty} uncommitted` : ''].filter(Boolean).join(' · ');
+    return h('span', { class: `pm-badge pm-${tone}`, text: text(st), title: tip });
+  }
+  const roleBadge = (role, roles = ROLES) => { const r = roles.find((x) => x[0] === role) || roles[0]; return h('span', { class: `pm-role pm-role-${r[0]}`, title: r[2], text: `${r[3]} ${r[1]}` }); };
+  /** Segmented control that sets the project's role. */
+  function roleControl(p, role, roles = ROLES) {
+    return h('div', { class: 'pm-seg', role: 'radiogroup', 'aria-label': 'Role for agents' }, h('span', { class: 'pm-seg-k', text: 'role' }),
+      ...roles.map(([k, label, hint]) => h('button', { type: 'button', role: 'radio', class: `pm-seg-b pm-role-${k}`, 'aria-checked': String(k === role), title: hint, text: label,
+        onclick: (e) => { e.stopPropagation(); if (p.path) M.setRole(p.path, k); } })));
+  }
+
   function frontDetail(p, lv, acts, hist) {
     const dirty = uncommitted(p), files = filesSeen(p), bz = S.busiest(hist);
+    const st = (p.path && M.repos[p.path]) || {};
     const commit = lastOf(acts, 'git'), push = p.github || p.origin === 'github' ? lastOf(acts, 'github') : null;
     const status = [
       lv.run ? h('span', { class: 'st st-running', text: `run #${lv.run.id} running` }) : lv.proc ? h('span', { class: 'st st-running', text: `dev server :${lv.proc.port || '…'}` }) : null,
       dirty ? h('span', { class: 'st st-warn', text: `${fmtCount(dirty)} uncommitted` }) : null,
     ].filter(Boolean);
     const grid = h('div', { class: 'pc-facts-grid small' },
-      fact('Path', (p.path ? Z.place(p.path) : p.github || p.url || '') + (p.branch ? `  ⎇ ${p.branch}` : ''), 'mono wide'),
+      fact('Path', p.path ? tildePath(p.path) : p.github || p.url || '', 'mono wide'),
+      fact('Branch', p.branch ? `⎇ ${p.branch}` : '', 'mono'),
+      fact('Remote', st.github || p.github || ''),
       fact('Commit', commit ? `${Z.ago(commit.t)} — ${commit.title}` : '', 'wide'),
-      fact('Push', push ? Z.ago(push.t) : p.origin === 'github' && p.last ? Z.ago(p.last) : ''),
+      fact('Push', st.pushed_t ? Z.ago(st.pushed_t) : push ? Z.ago(push.t) : p.origin === 'github' && p.last ? Z.ago(p.last) : ''),
       fact('Size', files ? `${fmtCount(files)} files` : ''),
       fact('30 d', `${p.events_30d || 0} changes${bz ? ` · ${bz}` : ''}`));
     const actions = [];
@@ -219,8 +266,11 @@
     if (lv.gp && (lv.gp.props.tasks || []).includes('dev')) actions.push(h('button', { class: 'chip', type: 'button', text: 'Studio', title: `open ${p.name}'s dev preview in Studio`, onclick: (e) => { e.stopPropagation(); Z.go('studio'); } }));
     if (p.url) actions.push(h('a', { class: 'chip', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: p.url, text: (p.origin === 'notion' ? 'Notion' : /github/.test(p.url) ? 'GitHub' : 'Open') + ' ↗', onclick: (e) => e.stopPropagation() }));
     actions.push(h('button', { class: 'chip', type: 'button', text: 'Plan', title: `plan work on ${p.name} in Calendar`, onclick: (e) => { e.stopPropagation(); Z.go('calendar'); } }));
-    return [grid, h('div', { class: 'pc-actions' }, ...status, h('span', { class: 'grow' }), ...actions)];
+    return [grid, p.path ? roleControl(p, roleOf(p)) : null, h('div', { class: 'pc-actions' }, ...status, h('span', { class: 'grow' }), ...actions)].filter(Boolean);
   }
+
+  /** Large faded category glyph used as the card background. */
+  const watermark = (look) => h('svg:svg', { class: 'pc-wm', viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('svg:path', { d: look.glyph }));
 
   // ───────────── the carousel ─────────────
   /**
@@ -248,6 +298,8 @@
       this.bind();
       this.unsub = () => { if (!this.root.isConnected && this.mounted) return false; this.maybeRefresh(); };
       S.subs.add(this.unsub);
+      this.metaSub = () => { if (this.root.isConnected) this.layout(true); };
+      M.subs.add(this.metaSub); M.load();
       S.start();
       if (S.data) this.refresh();
       this.mounted = true;
@@ -301,8 +353,16 @@
       const el = h('div', { class: `pc-card cat-${look.id}`, 'data-k': String(k), role: 'group', 'aria-roledescription': 'slide', 'aria-label': `${p.name} · ${look.label}` });
       for (const [n, v] of Object.entries(lookVars(look))) el.style.setProperty(n, v);
       el.addEventListener('click', (e) => { if (this.dragMoved) return; if (k !== this.i) { e.preventDefault(); this.go(k); } });
-      const chip = h('span', { class: 'pc-cat' }, h('svg:svg', { viewBox: '0 0 24 24', width: 11, height: 11, 'aria-hidden': 'true' }, h('svg:path', { d: look.glyph })), look.label);
-      el.append(h('div', { class: 'pc-dial' }), h('div', { class: 'pc-head' }, chip, h('span', { class: 'pc-origin', text: ORIGIN[p.origin] || p.origin })), h('div', { class: 'pc-name', text: p.name }), h('div', { class: 'pc-sub small', title: [describe(p), p.path || p.url].filter(Boolean).join('\n'), text: [describe(p), agoOr(p.last, 'quiet')].filter(Boolean).join(' · ') }), h('div', { class: 'pc-detail' }));
+      const chip = h('span', { class: 'pc-cat' }, h('svg:svg', { viewBox: '0 0 24 24', width: 10, height: 10, 'aria-hidden': 'true' }, h('svg:path', { d: look.glyph })), look.label);
+      const role = roleOf(p);
+      el.classList.toggle('locked', role !== 'active');
+      el.append(...[watermark(look),
+        role !== 'active' ? h('span', { class: 'pc-lock', title: (ROLES.find((r) => r[0] === role) || ROLES[0])[2], text: '🔒' }) : null,
+        h('div', { class: 'pc-name', text: p.name }),
+        h('div', { class: 'pc-head' }, chip, h('span', { class: 'pc-origin', text: ORIGIN[p.origin] || p.origin }), h('span', { class: 'pc-tags' })),
+        h('div', { class: 'pc-dial' }),
+        h('div', { class: 'pc-sub small', title: [describe(p), p.path || p.url].filter(Boolean).join('\n'), text: [describe(p), agoOr(p.last, 'quiet')].filter(Boolean).join(' · ') }),
+        h('div', { class: 'pc-detail' })].filter(Boolean));
       return el;
     }
 
@@ -312,6 +372,9 @@
       const want = front ? 'big' : 'small';
       if (dialHost.dataset.v !== want) { dialHost.dataset.v = want; dialHost.replaceChildren(Z.projectDial(p, { size: front ? SIZES.dialFront : SIZES.dialSide, animate: front })); }
       const det = el.querySelector('.pc-detail');
+      const role = roleOf(p);
+      el.classList.toggle('locked', role !== 'active');
+      el.querySelector('.pc-tags').replaceChildren(...(front ? [roleBadge(role), syncBadge(p)].filter(Boolean) : []));
       if (!front) { det.replaceChildren(); return; }
       det.replaceChildren(...frontDetail(p, S.liveOf(p) || {}, S.acts.get(p.key) || [], S.hours(p.key).hist));
       // crossfade the detail in (the front changed): purpose = preventing a jarring swap
@@ -324,11 +387,11 @@
       this.root.classList.toggle('instant', this.instant || !!this.drag);
       this.cards.forEach((el, k) => {
         const o = k - f, a = Math.abs(o);
-        const hidden = a > 3.6;
+        const hidden = a > SIZES.visible;
         el.style.transform = cardPose(o);
         el.style.opacity = hidden ? '0' : String(Math.max(0, 1 - a * SIZES.sideFade));
         el.style.zIndex = String(100 - Math.round(a * 10));
-        el.style.visibility = a > 4.6 ? 'hidden' : '';
+        el.style.visibility = a > SIZES.visible + 1 ? 'hidden' : '';
         el.style.pointerEvents = hidden ? 'none' : '';
         const front = Math.round(f) === k;
         el.classList.toggle('front', front);
@@ -403,7 +466,7 @@
       this.stage.addEventListener('pointercancel', end);
     }
 
-    destroy() { S.subs.delete(this.unsub); this.host.replaceChildren(); }
+    destroy() { S.subs.delete(this.unsub); M.subs.delete(this.metaSub); this.host.replaceChildren(); }
   };
 
   // keep the live rings honest as runs start and stop

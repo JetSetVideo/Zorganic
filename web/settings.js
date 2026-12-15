@@ -94,17 +94,38 @@
   }
 
   // ─────────────────────────────── sections ───────────────────────────────
-  const SECTIONS = [
-    { id: 'plans', icon: '◫', title: 'Plans & usage', keys: ['usage'], words: 'subscriptions billing cost budget tokens consumption compute storage disk calls' },
-    { id: 'you', icon: '●', title: 'You & design variant', state: true, words: 'user theme density accent colour color variant' },
-    { id: 'ai', icon: '⚿', title: 'AI provider & key', state: true, words: 'api key keychain provider model endpoint anthropic openai openrouter rag' },
-    { id: 'models', icon: '⬡', title: 'Agent models', keys: ['sched'], words: 'agent model llm assigned default calendar' },
-    { id: 'learning', icon: '✎', title: 'Learning', keys: ['learn'], words: 'rules feedback corrections recipient words scores' },
-    { id: 'hardware', icon: '■', title: 'Hardware & terminals', state: true, words: 'machine gpu cpu terminal vps ubuntu' },
-    { id: 'boundaries', icon: '◎', title: 'Swarm boundaries', keys: ['team'], words: 'rights territory duty agents team' },
-    { id: 'security', icon: '⛨', title: 'Security & network', state: true, words: 'bind origin csrf token csp host guard secret hook' },
+  // Collapsible groups (only General open by default); sections render as cards in a 2-column grid.
+  const GROUPS = [
+    { id: 'general', title: 'General', q: 'who you are', open: true },
+    { id: 'appearance', title: 'Appearance', q: 'how it looks' },
+    { id: 'shortcuts', title: 'Shortcuts', q: 'keyboard' },
+    { id: 'aikeys', title: 'AI & keys', q: 'providers' },
+    { id: 'plansg', title: 'Plans & usage', q: 'what it costs' },
+    { id: 'agents', title: 'Agents', q: 'models · learning · boundaries' },
+    { id: 'advanced', title: 'Advanced', q: 'machine · network' },
   ];
-  const BODY = { plans: secPlans, you: secYou, ai: secAI, models: secModels, learning: secLearn, hardware: secHardware, boundaries: secBoundaries, security: secSecurity };
+  const GROUP_KEY = 'zorganic.settings.groups';
+  const SECTIONS = [
+    { id: 'you', group: 'general', icon: '●', title: 'Active user', state: true, words: 'user person switch' },
+    { id: 'appearance', group: 'appearance', icon: '◐', title: 'Design variant', state: true, wide: true, words: 'theme density accent colour color variant' },
+    { id: 'shortcuts', group: 'shortcuts', icon: '⌨', title: 'Keyboard shortcuts', words: 'keys hotkey alt aim enter escape' },
+    { id: 'ai', group: 'aikeys', icon: '⚿', title: 'AI provider & key', state: true, wide: true, words: 'api key keychain provider model endpoint anthropic openai openrouter rag' },
+    { id: 'plans', group: 'plansg', icon: '◫', title: 'Plans & usage', keys: ['usage'], wide: true, words: 'subscriptions billing cost budget tokens consumption compute storage disk calls' },
+    { id: 'models', group: 'agents', icon: '⬡', title: 'Agent models', keys: ['sched'], wide: true, words: 'agent model llm assigned default calendar' },
+    { id: 'learning', group: 'agents', icon: '✎', title: 'Learning', keys: ['learn'], words: 'rules feedback corrections recipient words scores' },
+    { id: 'boundaries', group: 'agents', icon: '◎', title: 'Swarm boundaries', keys: ['team'], words: 'rights territory duty agents team' },
+    { id: 'hardware', group: 'advanced', icon: '■', title: 'Hardware & terminals', state: true, words: 'machine gpu cpu terminal vps ubuntu' },
+    { id: 'security', group: 'advanced', icon: '⛨', title: 'Security & network', state: true, words: 'bind origin csrf token csp host guard secret hook' },
+  ];
+  const SHORTCUTS = [
+    ['1 … 9', 'Jump to the first nine views (outside text fields)'],
+    ['Alt + hover', 'Aim at a component; Alt+wheel walks its parents'],
+    ['Alt + click', 'Focus that component (card with path, children, actions)'],
+    ['Esc', 'Unfocus / close / clear search'],
+    ['⌘/Ctrl + Enter', 'Submit in dialogs and composers'],
+    ['Enter (in search)', 'Jump to the first matching setting'],
+  ];
+  const BODY = { plans: secPlans, you: secGeneral, appearance: secAppearance, shortcuts: secShortcuts, ai: secAI, models: secModels, learning: secLearn, hardware: secHardware, boundaries: secBoundaries, security: secSecurity };
 
   // ── (1) Plans & usage ──
   async function secPlans() {
@@ -315,16 +336,21 @@
       await Z.api('/api/graph/entity', { kind: 'user', id: me.id, name: me.name, props: Object.assign({}, p, { theme: theme.value, density: density.value, accent_hue: Number(hue.value) }), why: 'design variant' });
       await Z.refreshState(); dirty.hidden = true; return 'stored on the user entity';
     });
-    return [
-      h('div', { class: 'set-formgrid' }, field('Active user', users, [umsg], { keys: 'switch person' })),
-      hint('Actions are attributed to and rights-checked against this user. Add users in Graph › + New entity.'),
-      sub('Design variant'),
-      h('div', { class: 'set-split' },
+    return {
+      general: [h('div', { class: 'set-formgrid' }, field('Active user', users, [umsg], { keys: 'switch person' })),
+        hint('Actions are attributed to and rights-checked against this user. Add users in Graph › + New entity.')],
+      appearance: [h('div', { class: 'set-split' },
         h('div', {}, h('div', { class: 'set-formgrid' }, field('Theme', theme), field('Density', density), field('Accent hue', hue, [hueVal], { keys: 'colour color' })),
           h('div', { class: 'row gap wrap set-actions' }, save, dirty)),
         sample),
-      hint('Changes preview live across the whole app; leaving Settings without saving reverts them. The functional colours (cyan = live, amber = warning, emerald = success, red = failed) never change, so screenshots mean the same for everyone.'),
-    ];
+      hint('Changes preview live across the whole app; leaving Settings without saving reverts them. The functional colours (cyan = live, amber = warning, emerald = success, red = failed) never change, so screenshots mean the same for everyone.')],
+    };
+  }
+  // General and Appearance share one form state (preview/revert), split for the groups.
+  async function secGeneral() { return (await secYou()).general; }
+  async function secAppearance() { return (await secYou()).appearance; }
+  function secShortcuts() {
+    return h('div', { class: 'set-keys' }, ...SHORTCUTS.map(([k, v]) => h('div', { class: 'set-field set-keyrow', 'data-label': (k + ' ' + v).toLowerCase() }, h('kbd', { class: 'set-kbd', text: k }), h('span', { text: v }))));
   }
 
   // ── (3) AI provider & key ──
@@ -505,6 +531,7 @@
   }
   function open(id, scroll = true) {
     const sec = S.secs[id]; if (!sec) return;
+    const g = sec.closest('details'); if (g) g.open = true;
     if (scroll) { S.lock = Date.now() + 900; sec.scrollIntoView({ block: 'start', behavior: Z.reducedMotion() ? 'auto' : 'smooth' }); }
     setActive(id);
   }
@@ -525,23 +552,25 @@
     if (!S.root) return;
     const q = S.q; let nSec = 0, nField = 0; S.hits = [];
     for (const d of SECTIONS) {
-      const sec = S.secs[d.id], btn = Z.$(`.set-navbtn[data-sec="${d.id}"]`, S.nav), badge = btn.querySelector('.set-badge');
+      const sec = S.secs[d.id], badge = sec.querySelector('.set-badge');
       const fields = Z.$$('.set-field', sec);
       for (const f of fields) f.classList.remove('set-hide', 'set-hit');
-      sec.hidden = false; btn.classList.remove('set-nomatch'); badge.textContent = '';
+      sec.hidden = false; badge.textContent = '';
       if (!q) continue;
       const titleHit = (d.title + ' ' + d.words).toLowerCase().includes(q);
       const hits = fields.filter((f) => (f.dataset.label || '').includes(q));
-      if (!titleHit && !hits.length) { sec.hidden = true; btn.classList.add('set-nomatch'); continue; }
+      if (!titleHit && !hits.length) { sec.hidden = true; continue; }
       nSec++;
       for (const f of fields) { if (hits.includes(f)) f.classList.add('set-hit'); else if (!titleHit) f.classList.add('set-hide'); }
       nField += hits.length; badge.textContent = hits.length ? String(hits.length) : '';
       S.hits.push(...(hits.length ? hits : [sec]));
     }
+    for (const g of Z.$$('.set-group', S.main)) { const secs = Z.$$('.set-sec', g); g.hidden = !!q && secs.every((x) => x.hidden); if (q && !g.hidden) g.open = true; }
     S.count.textContent = !q ? '' : nSec ? `${nSec} section${nSec > 1 ? 's' : ''} · ${nField} field${nField === 1 ? '' : 's'} · Enter jumps` : 'No match — try “token”, “model”, “key”, “rule”';
     S.count.className = 'set-count' + (q && !nSec ? ' warn-text' : '');
   }
   function jumpFirst() {
+    for (const el of S.hits) { const g = el.closest('details'); if (g) g.open = true; }
     const t = S.hits.find((el) => el.getClientRects().length); if (!t) return;
     const sec = t.closest('.set-sec');
     S.lock = Date.now() + 900;
@@ -556,19 +585,30 @@
     await Z.refreshState();
     const search = h('input', { type: 'search', class: 'set-search', placeholder: 'Search settings…', 'aria-label': 'Search sections and fields (Enter jumps to the first match)', spellcheck: 'false' });
     S.count = h('div', { class: 'set-count', 'aria-live': 'polite' });
-    S.nav = h('nav', { class: 'set-nav well', 'aria-label': 'Settings sections', 'data-c': 'Settings/Nav' },
-      h('div', { class: 'set-searchwrap' }, h('span', { class: 'set-searchico', 'aria-hidden': 'true', text: '⌕' }), search), S.count,
-      h('ul', { class: 'set-navlist' }, ...SECTIONS.map((d) => h('li', {}, h('button', { type: 'button', class: 'set-navbtn', 'data-sec': d.id, onclick: () => open(d.id) },
-        h('span', { class: 'set-ico', 'aria-hidden': 'true', text: d.icon }), h('span', { class: 'set-navtitle', text: d.title }), h('span', { class: 'set-badge' }))))),
-      h('div', { class: 'set-navfoot muted small', text: 'Tip: type to filter, Enter to jump, Esc to clear.' }));
+    S.nav = h('div', { class: 'set-bar', 'data-c': 'Settings/Bar' },
+      h('span', { class: 'wl', text: 'settings' }), h('h2', { class: 'set-title', text: 'Settings' }), h('span', { class: 'grow' }), S.count,
+      h('div', { class: 'set-searchwrap' }, h('span', { class: 'set-searchico', 'aria-hidden': 'true', text: '⌕' }), search));
     S.secs = {};
+    let openSet; try { openSet = JSON.parse(localStorage.getItem(GROUP_KEY) || 'null'); } catch (e) { openSet = null; }
+    const isOpen = (g) => openSet ? openSet.includes(g.id) : !!g.open;
+    const remember = () => { try { localStorage.setItem(GROUP_KEY, JSON.stringify(Z.$$('.set-group', S.main).filter((d) => d.open).map((d) => d.dataset.g))); } catch (e) { /* storage disabled */ } };
+    const secEl = (d) => (S.secs[d.id] = h('section', { class: 'set-sec plane' + (d.wide ? ' set-wide' : ''), id: 'set-' + d.id, 'data-sec': d.id, 'data-c': 'Settings/' + d.id, 'aria-labelledby': 'seth-' + d.id },
+      h('header', { class: 'set-sechead' }, h('span', { class: 'set-ico', 'aria-hidden': 'true', text: d.icon }), h('h3', { id: 'seth-' + d.id, text: d.title }), h('span', { class: 'set-badge' }), h('span', { class: 'grow' }),
+        h('button', { class: 'btn ghost set-reload', type: 'button', title: 'Reload this section', 'aria-label': 'Reload ' + d.title, text: '↻', onclick: () => reload(d.id) })),
+      h('div', { class: 'set-body' })));
+    const groupEl = (g) => {
+      const el = h('details', { class: 'set-group', 'data-g': g.id },
+        h('summary', { class: 'set-gsum' }, h('span', { class: 'wl', text: g.q }), h('span', { class: 'set-gtitle', text: g.title })),
+        h('div', { class: 'set-ggrid' }, ...SECTIONS.filter((d) => d.group === g.id).map(secEl)));
+      el.open = isOpen(g);
+      el.addEventListener('toggle', remember);
+      return el;
+    };
     S.main = h('div', { class: 'set-main', 'data-c': 'Settings/Main' },
-      h('datalist', { id: 'set-currencies' }, ...['USD', 'EUR', 'GBP', 'CHF', 'CAD'].map((c) => h('option', { value: c }))), h('datalist', { id: 'set-models' }),
-      ...SECTIONS.map((d) => (S.secs[d.id] = h('section', { class: 'set-sec plane', id: 'set-' + d.id, 'data-sec': d.id, 'data-c': 'Settings/' + d.id, 'aria-labelledby': 'seth-' + d.id },
-        h('header', { class: 'set-sechead' }, h('span', { class: 'set-ico', 'aria-hidden': 'true', text: d.icon }), h('h2', { id: 'seth-' + d.id, text: d.title }), h('span', { class: 'grow' }),
-          h('button', { class: 'btn ghost set-reload', type: 'button', title: 'Reload this section', 'aria-label': 'Reload ' + d.title, text: '↻', onclick: () => reload(d.id) })),
-        h('div', { class: 'set-body' })))));
-    S.root = h('div', { class: 'set-root', 'data-c': 'Settings' }, S.nav, S.main);
+      h('div', { class: 'set-wrap' }, S.nav,
+        h('datalist', { id: 'set-currencies' }, ...['USD', 'EUR', 'GBP', 'CHF', 'CAD'].map((c) => h('option', { value: c }))), h('datalist', { id: 'set-models' }),
+        ...GROUPS.map(groupEl)));
+    S.root = h('div', { class: 'set-root', 'data-c': 'Settings' }, S.main);
     Z.$('#view').append(S.root);
     search.addEventListener('input', () => { S.q = search.value.trim().toLowerCase(); applySearch(); });
     search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); jumpFirst(); } else if (e.key === 'Escape') { search.value = ''; S.q = ''; applySearch(); } });
@@ -576,10 +616,10 @@
     if (S.q) search.value = S.q;
     let want = (location.hash.match(/^#settings\/([\w-]+)/) || [])[1];
     if (!want) { try { want = localStorage.getItem(LS_KEY); } catch (e) { /* storage disabled */ } }
-    const start = SECTIONS.some((d) => d.id === want) ? want : 'plans';
+    const start = SECTIONS.some((d) => d.id === want) ? want : 'you';
     setActive(start);
     await Promise.all(SECTIONS.map(fill));
-    if (S.root && S.root.isConnected && start !== 'plans') { S.lock = Date.now() + 400; S.secs[start].scrollIntoView({ block: 'start' }); }
+    if (S.root && S.root.isConnected && location.hash.startsWith('#settings/')) open(start);
   }
 
   Z.register('settings', {

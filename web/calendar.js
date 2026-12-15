@@ -24,7 +24,8 @@
   const DRAG_PX = 4;                                   // movement before a press becomes a drag
   const PX_PER_HOUR_DEFAULT = 1000 / 24;               // k = 1 → BASE (1 day) spans 1000 px
   const PLAN_COLORS = { sat: 62, light: 56, alpha: 0.9 }; // agent colour on plan blocks
-  const MAX_FOLDERS = 12;                              // mirrors schedule::MAX_FOLDERS
+  const MAX_FOLDERS = 12;
+  const DROP_LENS = [15, 30, 60, 120, 240];              // palette block-length presets (min)                              // mirrors schedule::MAX_FOLDERS
   // ── small pure time↔px maths ──
   const secsToPx = (secs, pxPerSec) => secs * pxPerSec;
   const pxToSecs = (px, pxPerSec) => px / pxPerSec;
@@ -360,40 +361,56 @@
       document.addEventListener('keydown', esc, true);
     }
     // ── agent label dragged onto the grid → new block in that agent's row ──
-    agentDrag(e, agentId, onDrop, minutes) {
+    agentDrag(e, agentId, onDrop, minutes, meta = {}) {
       if (e.button !== 0 || this.o.readOnly) return;
       e.preventDefault(); e.stopPropagation();
-      const span = minutes * MIN, re = [...this.rowEls.values()].find((r) => r.row.kind === 'agent' && r.row.id === agentId);
+      const snapM = this.o.snapMin || SNAP_MIN, lo = this.o.minPlanMin || MIN_PLAN_MIN, hi = this.o.maxPlanMin || MAX_PLAN_MIN;
+      const re = [...this.rowEls.values()].find((r) => r.row.kind === 'agent' && r.row.id === agentId);
       if (!re) return;
-      const ghost = h('div', { class: 'tl-ghost tl-ghost-new' }), float = h('div', { class: 'tl-agent-float', text: '＋ ' + (this.o.who ? this.o.who(agentId).name : agentId) });
+      const name = this.o.who ? this.o.who(agentId).name : agentId, col = meta.color || 'var(--fg)';
+      const ghost = h('div', { class: 'tl-ghost tl-ghost-new' }), float = h('div', { class: 'tl-agent-float' });
+      ghost.style.setProperty('--ag', col); float.style.setProperty('--ag', col);
       document.body.append(float);
-      let t = null, moved = false;
+      let t = null, moved = false, mins = minutes, last = e;
       const src = e.currentTarget;
       try { src.setPointerCapture(e.pointerId); } catch (err) { /* pointer gone */ }
+      const where = meta.where ? ' · ' + meta.where : '';
+      const paintG = () => {
+        const span = mins * MIN;
+        float.replaceChildren(h('b', { text: name }), ` ${t == null ? 'drop on the timeline' : `${dayLabel(t)} ${hm(t)}–${hm(t + span)}`} · ${dur(span)}${where}`, h('small', { text: 'scroll or ↑ ↓ changes the length · Esc cancels' }));
+        if (t == null) return;
+        ghost._a = t; ghost._b = t + span; this.placeBar(ghost, t, t + span);
+        ghost.replaceChildren(h('span', { class: 'tl-ghost-t', text: `${hm(t)}–${hm(t + span)}` }), h('span', { class: 'tl-ghost-d', text: dur(span) + where }));
+      };
       const move = (ev) => {
+        last = ev;
         if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < DRAG_PX) return;
         moved = true; this.busy = true;
-        float.style.left = ev.clientX + 12 + 'px'; float.style.top = ev.clientY + 8 + 'px';
+        float.style.left = ev.clientX + 14 + 'px'; float.style.top = ev.clientY + 10 + 'px';
         const box = re.lane.getBoundingClientRect(), gx = ev.clientX - box.left;
         const over = ev.clientX > box.left && ev.clientX < box.right && ev.clientY > this.scroll.getBoundingClientRect().top;
-        if (!over) { t = null; ghost.remove(); this.ghosts.delete(ghost); float.textContent = '＋ drop on the timeline'; return; }
+        if (!over) { t = null; ghost.remove(); this.ghosts.delete(ghost); paintG(); return; }
         t = this.snap(this.tOf(gx));
         if (!ghost.isConnected) { re.lane.append(ghost); this.ghosts.add(ghost); re.el.scrollIntoView({ block: 'nearest' }); }
-        ghost._a = t; ghost._b = t + span; this.placeBar(ghost, t, t + span);
-        ghost.textContent = `${hm(t)}–${hm(t + span)} · ${dur(span)}`;
-        float.textContent = `＋ ${dayLabel(t)} ${hm(t)}–${hm(t + span)}`;
+        paintG();
       };
+      const resize = (d) => { mins = clampNum(mins + d * snapM, lo, hi); paintG(); };
+      const wheel = (ev) => { if (!moved) return; ev.preventDefault(); ev.stopPropagation(); resize(ev.deltaY < 0 ? 1 : -1); };
       const finish = (cancel) => {
         src.removeEventListener('pointermove', move); src.removeEventListener('pointerup', up); src.removeEventListener('pointercancel', cx);
-        document.removeEventListener('keydown', esc, true);
+        document.removeEventListener('keydown', esc, true); window.removeEventListener('wheel', wheel, { capture: true });
         ghost.remove(); this.ghosts.delete(ghost); float.remove(); this.busy = false;
-        if (!cancel && moved && t != null) { this.justDragged = true; setTimeout(() => { this.justDragged = false; }, 350); onDrop({ agent: agentId, start: Math.round(t), minutes }); }
+        if (!cancel && moved && t != null) { this.justDragged = true; setTimeout(() => { this.justDragged = false; }, 350); onDrop({ agent: agentId, start: Math.round(t), minutes: mins }); }
         if (this.dirty) { this.dirty = false; this.renderRows(); }
       };
       const up = () => finish(false), cx = () => finish(true);
-      const esc = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); } };
+      const esc = (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+        else if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') { ev.preventDefault(); ev.stopPropagation(); resize(ev.key === 'ArrowUp' ? 1 : -1); }
+      };
       src.addEventListener('pointermove', move); src.addEventListener('pointerup', up); src.addEventListener('pointercancel', cx);
-      document.addEventListener('keydown', esc, true);
+      document.addEventListener('keydown', esc, true); window.addEventListener('wheel', wheel, { capture: true, passive: false });
+      paintG(); void last;
     }
     // ── pointer: drag on an empty lane draws a plan draft ──
     laneDown(e, re) {
@@ -652,12 +669,31 @@
     if (last) return [last.status === 'failed' ? 'bad' : 'muted', `${SYM[last.status] || ''}${last.title} · ${Z.ago(Math.round(last.end))}`];
     return ['muted', a.status && a.status !== 'idle' ? a.status : 'idle · nothing in this window'];
   }
+  const contractColor = (m) => (Z.modelPicker ? Z.modelPicker.CONTRACT[Z.modelPicker.contractOf(m, C.hermes)].color : 'var(--fg2)');
+  const hueColor = (id) => agentColor(Z.hueOf(id), PLAN_COLORS);
+  /** Label for the drop target folder/project shown on the ghost while dragging. */
+  const dropWhere = (proj, ents) => { const e = (ents || []).find((x) => x.id === proj); return e ? '📁 ' + e.name : ''; };
+  const startAgentDrag = (e, id) => C.tl && C.tl.agentDrag(e, id, createBlock, C.dropMin, { color: hueColor(id), where: dropWhere(C.dropProj, Z.graph && Z.graph.entities) });
+  /** Palette: every agent as a draggable chip in its colour + block length + project. */
+  function palette() {
+    const agents = ((C.d && C.d.agents) || []).filter((a) => a.kind !== 'group');
+    const lens = DROP_LENS.map((m) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(C.dropMin === m), text: m < 60 ? m + 'm' : m / 60 + 'h',
+      onclick: () => { C.dropMin = m; LS('dropMin', m); paintPalette(); } }));
+    const projs = (Z.graph ? Z.graph.entities : []).filter((e) => e.kind === 'project');
+    const proj = h('select', { class: 'cal-in cal-pal-proj', 'aria-label': 'project for new blocks', onchange: () => { C.dropProj = proj.value; paintPalette(); } },
+      h('option', { value: '', text: '— no project' }), projs.map((e) => h('option', { value: e.id, selected: e.id === C.dropProj, text: e.name })));
+    return [h('span', { class: 'wl', text: 'drag an agent onto its row' }),
+      h('div', { class: 'cal-pal-chips', 'data-own-wheel': '' }, agents.map((a) => h('span', { class: 'cal-pal-chip', 'data-no-pan': '', style: `--ag:${hueColor(a.id)}`, title: `drag ${a.name} onto the timeline · ${dur(C.dropMin * MIN)} block · ${a.model}`,
+        onpointerdown: (e) => startAgentDrag(e, a.id) }, h('span', { class: 'cal-pal-dot' }), a.short || a.name, h('span', { class: 'cal-model-dot', style: `background:${contractColor(a.model)}` })))),
+      h('span', { class: 'wl', text: 'length' }), h('span', { class: 'cal-seg' }, lens), h('span', { class: 'wl', text: 'project' }), proj];
+  }
+  function paintPalette() { if (C.pal) C.pal.replaceChildren(...palette()); }
   function modelBadge(a) {
     const dflt = a.model_source !== 'assigned';
     const b = h('button', { class: 'cal-model' + (dflt ? ' dflt' : '') + (a.model === MODEL_NONE ? ' none' : ''), type: 'button', 'aria-haspopup': 'dialog', 'data-c': 'Calendar/Model',
       title: `MODEL: ${a.model}${dflt ? ' — the default, not assigned to this agent' : ''}${a.model === MODEL_NONE ? ' (never calls an LLM)' : ''} · click to change`,
       onclick: () => { if (C.pop && C.pop.anchor === b) closePop(); else openModelPicker(a, b); } },
-    h('span', { class: 'wl', text: 'MODEL' }), h('span', { class: 'cal-model-v', text: shortModel(a.model) }), dflt ? h('span', { class: 'cal-dflt', text: '(default)' }) : null);
+    h('span', { class: 'cal-model-dot', style: `background:${contractColor(a.model)}` }), h('span', { class: 'wl', text: 'MODEL' }), h('span', { class: 'cal-model-v', text: shortModel(a.model) }), dflt ? h('span', { class: 'cal-dflt', text: '(default)' }) : null);
     return b;
   }
   function labelOf(r) {
@@ -671,8 +707,8 @@
       r.depth ? h('span', { class: 'tl-tree' + (r.last ? '' : ' mid') }) : null,
       r.hasKids ? h('button', { class: 'tl-caret-btn', type: 'button', 'aria-expanded': String(!r.collapsed), title: `${r.collapsed ? 'Show' : 'Hide'} ${r.nKids} sub-agent${r.nKids === 1 ? '' : 's'}`, text: r.collapsed ? '▸' : '▾', onclick: () => toggle('a:' + a.id) })
         : h('span', { class: 'tl-caret-sp' }),
-      h('span', { class: 'tl-drag-agent', 'data-no-pan': '', title: `drag ${a.short || a.name} onto the timeline to plan a ${dur(NEW_BLOCK_MIN * MIN)} block`,
-        onpointerdown: (e) => C.tl && C.tl.agentDrag(e, a.id, createBlock, NEW_BLOCK_MIN) }, Z.glyph('agent', Z.monogram(a.short || a.name), Z.hueOf(a.id), 22)),
+      h('span', { class: 'tl-drag-agent', 'data-no-pan': '', title: `drag ${a.short || a.name} onto the timeline to plan a ${dur(C.dropMin * MIN)} block (scroll while dragging to change the length)`,
+        onpointerdown: (e) => startAgentDrag(e, a.id) }, Z.glyph('agent', Z.monogram(a.short || a.name), Z.hueOf(a.id), 22)),
       h('div', { class: 'tl-who' },
         h('div', { class: 'tl-line1' },
           h('button', { class: 'tl-name', type: 'button', text: a.short || a.name, onclick: () => selectAgent(a.id),
@@ -685,7 +721,7 @@
     return el;
   }
   const labelSig = (r) => (r.kind === 'group' ? `${r.key}|${r.collapsed}|${r.count}|${r.nItems}`
-    : `${r.key}|${r.collapsed}|${r.depth}|${r.last}|${r.hasKids}|${r.ids.length}|${r.agent.model}|${r.agent.model_source}|${nowLine(r.agent)[1]}`);
+    : `${r.key}|${r.collapsed}|${r.depth}|${r.last}|${r.hasKids}|${r.ids.length}|${r.agent.model}|${r.agent.model_source}|${!!C.hermes}|${nowLine(r.agent)[1]}`);
   function toggle(key) {
     if (C.collapsed.has(key)) C.collapsed.delete(key); else C.collapsed.add(key);
     LS('collapsed', JSON.stringify([...C.collapsed]));
@@ -721,7 +757,13 @@
     p.el.remove();
     if (p.onClose) p.onClose();
   }
-  function openModelPicker(a, btn) {
+  async function loadHermes() {
+    if (C.hermes !== undefined) return C.hermes;
+    try { const r = await Z.api('/api/hub/accounts'); C.hermes = (r.usage && r.usage.hermes) || r.hermes || null; } catch (e) { C.hermes = null; }
+    return C.hermes;
+  }
+  async function openModelPicker(a, btn) {
+    await loadHermes();
     const dflt = a.model_source !== 'assigned', models = (C.d && C.d.models) || [];
     const err = h('div', { class: 'cal-err', role: 'alert' });
     const input = h('input', { class: 'cal-in', type: 'text', maxlength: 120, placeholder: 'other model, e.g. Anthropic · claude-sonnet-4', value: dflt ? '' : a.model, 'aria-label': 'model name' });
@@ -738,8 +780,8 @@
     openPop(btn, [
       h('div', { class: 'cal-pop-head' }, h('span', { class: 'wl', text: 'WHO' }), whoEl(a.id), h('span', { class: 'grow' }), h('span', { class: 'wl', text: 'MODEL' })),
       h('div', { class: 'cal-pop-sub' }, 'now: ', h('strong', { text: a.model }), dflt ? h('span', { class: 'muted', text: ' (default)' }) : null),
-      h('div', { class: 'cal-models', role: 'listbox', 'aria-label': 'known models', 'data-own-wheel': '' },
-        models.map((m) => h('button', { class: 'cal-opt' + (!dflt && m === a.model ? ' on' : ''), type: 'button', role: 'option', 'aria-selected': String(!dflt && m === a.model), text: m, title: 'use ' + m, onclick: () => save(m) }))),
+      Z.modelPicker ? Z.modelPicker({ current: a.model, isDefault: dflt, hermes: C.hermes, extra: models, onPick: save, defaultLabel: 'Zorganic default', defaultContract: dflt ? Z.modelPicker.contractOf(a.model, C.hermes) : 'none' })
+        : h('div', { class: 'muted', text: 'model picker not loaded' }),
       h('form', { class: 'cal-inline', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (!v) { err.textContent = 'Type a model name, or pick one above.'; input.focus(); return; } save(v); } },
         input, h('button', { class: 'btn primary', type: 'submit', text: 'Save' })),
       h('div', { class: 'cal-actions' },
@@ -804,7 +846,7 @@
   }
   async function createBlock(m) {
     try {
-      const r = await Z.api('/api/plan', { agent: m.agent, title: `Task for ${nameOf(m.agent)}`, start: m.start, minutes: m.minutes, why: '', project: '', folders: [] });
+      const r = await Z.api('/api/plan', { agent: m.agent, title: `Task for ${nameOf(m.agent)}`, start: m.start, minutes: m.minutes, why: '', project: C.dropProj || '', folders: [] });
       Z.status(`new ${dur(m.minutes * 60)} block for ${nameOf(m.agent)} at ${hm(m.start)} — describe the task in the panel`, 'ok');
       Z.track('reach', 'calendar/agent-dropped');
       C.sel = { item: `plan #${r.id}|${r.agent}` };
@@ -954,6 +996,8 @@
     const d = C.d;
     if (!d) { C.tl.setData({ rows: [], items: [] }); paintStrip(); return; }
     C.byId = new Map(d.agents.map((a) => [a.id, a]));
+    const palSig = d.agents.map((a) => a.id + a.model).join() + !!C.hermes;
+    if (C.pal && C.pal._sig !== palSig) { C.pal._sig = palSig; paintPalette(); }
     C.byAgent = new Map();
     for (const i of d.items) { if (!C.byAgent.has(i.agent)) C.byAgent.set(i.agent, []); C.byAgent.get(i.agent).push(i); }
     C.tl.setData({ rows: buildRows(d, { busyOnly: C.busyOnly }), items: d.items, now: nowS() });
@@ -1020,7 +1064,10 @@
       h('span', { class: 'muted', text: 'drag the time axis · ← → or ‹ › move · pinch / ⌘-scroll zoom · scroll for more agents' }));
     const host = h('div', { class: 'cal-host well', 'data-c': 'Calendar/Grid' });
     C.insp = h('aside', { class: 'cal-insp well hidden', 'data-c': 'Calendar/Inspector', 'aria-label': 'details' });
-    C.root.append(C.strip, bar, legend, h('div', { class: 'cal-main' }, host, C.insp));
+    C.dropMin = clampNum(Number(LS('dropMin')) || NEW_BLOCK_MIN, MIN_PLAN_MIN, MAX_PLAN_MIN); C.dropProj = C.dropProj || '';
+    C.pal = h('div', { class: 'cal-pal', 'data-c': 'Calendar/Palette' });
+    loadHermes().then(() => { paintPalette(); if (C.tl) paint(); });
+    C.root.append(C.strip, bar, C.pal, legend, h('div', { class: 'cal-main' }, host, C.insp));
     Z.$('#view').replaceChildren(C.root);
     const span = Math.min(31 * DAY, Math.max(HOUR, Number(LS('span')) || DAY)), now = Date.now() / 1000;
     C.tl = new Timeline(host, {

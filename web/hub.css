@@ -4,11 +4,14 @@
 .hub > .panel { overflow: visible; }
 .hub-wide { grid-column: 1 / -1; }
 .hub-head { display: flex; align-items: baseline; gap: var(--s2); margin-bottom: var(--s2); flex-wrap: wrap; }
-.hub-head h2 { margin: 0; font-size: var(--fs-l); }
-.hub-head .wl, .hub .wl, .duo .wl { font-size: 10px; letter-spacing: .12em; color: var(--fg3); font-weight: 700; }
+.hub-head h2 { margin: 0; font-size: var(--fs-l); text-transform: none; letter-spacing: 0; color: var(--fg); }
+.hub-head .wl, .hub .wl, .duo .wl { font-size: 10px; font-style: italic; letter-spacing: .06em; color: var(--fg3); font-weight: 600; }
 .hub-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .grow { flex: 1 1 auto; }
-.hub-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.hub-shell { display: flex; flex-direction: column; gap: var(--s2); min-height: 0; }
+.hub-shell > .hub { flex: 1; height: auto; }
+.hub-tabs { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; flex: none; }
+.hub-tabs .chip { padding: 2px 8px; font-size: var(--fs-s); white-space: nowrap; }
 .hub-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line2); color: var(--fg2); white-space: nowrap; }
 .hub-pill.ok { border-color: var(--emerald); color: var(--emerald); }
 .hub-pill.live { border-color: var(--cyan); color: var(--cyan); }

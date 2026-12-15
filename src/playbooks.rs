@@ -175,19 +175,19 @@ fn safe_name(n: &str) -> String {
 const SEED: [(&str, &str); 4] = [
     (
         "design-review",
-        "---\ntitle: Design review swarm\nagents: Critic, Designer, Simplifier, Moderator\nvars: project=Zorganic, views=control,hub,files,calendar,duo, strict=yes, focus=hierarchy and readability\n---\nYou are reviewing real screenshots of {{project}} ({{views}}).\nFocus: {{focus}}.\n\n## Roles\n- **Critic**: name the 3 worst problems you SEE (cite the screenshot file and region). No vague taste words.\n- **Designer**: propose a concrete better design for each problem (layout, sizes, colour tokens, component names from docs/COMPONENTS.md). You may write a mock or a patch plan into shared/.\n- **Simplifier**: argue for the simplest option; say when the current design should be KEPT.\n- **Moderator**: decide per item: KEEP, IMPROVE (with the agreed change) or SIMPLIFY. Append to shared/DECISIONS.md.\n\n## Rules\n{{#if strict}}- Text under 11 px, contrast under 4.5:1 or click targets under 24 px are always IMPROVE.\n{{/if}}- Code style for any proposed patch: constants at the top of the module, passed down as function parameters.\n- Do not edit the repo in review rounds; write proposals to shared/.\n",
+        "---\ntitle: Design review swarm\npurpose: Agents screenshot Zorganic, debate the design and write KEEP/IMPROVE/SIMPLIFY decisions.\nagents: Critic, Designer, Simplifier, Moderator\nvars: project=Zorganic, views=control,hub,files,calendar,duo, strict=yes, focus=hierarchy and readability\n---\nYou are reviewing real screenshots of {{project}} ({{views}}).\nFocus: {{focus}}.\n\n## Roles\n- **Critic**: name the 3 worst problems you SEE (cite the screenshot file and region). No vague taste words.\n- **Designer**: propose a concrete better design for each problem (layout, sizes, colour tokens, component names from docs/COMPONENTS.md). You may write a mock or a patch plan into shared/.\n- **Simplifier**: argue for the simplest option; say when the current design should be KEPT.\n- **Moderator**: decide per item: KEEP, IMPROVE (with the agreed change) or SIMPLIFY. Append to shared/DECISIONS.md.\n\n## Rules\n{{#if strict}}- Text under 11 px, contrast under 4.5:1 or click targets under 24 px are always IMPROVE.\n{{/if}}- Code style for any proposed patch: constants at the top of the module, passed down as function parameters.\n- Do not edit the repo in review rounds; write proposals to shared/.\n",
     ),
     (
         "docs-then-improve",
-        "---\ntitle: Check docs, then improve the software\nagents: Builder, Reviewer\nvars: project=, path=, build=npm run build, commit=no\n---\nProject {{project}} in {{path}}.\n1. Read README and docs/*.md. List what the docs promise that the code does not do.\n2. Fix the top 3 gaps. Run `{{build}}` until it passes.\n3. Update the MD docs so they match the code.\n{{#if commit}}4. Commit with a clear message (no push).{{/if}}\n{{#unless commit}}4. Do not commit; leave the diff for the owner.{{/unless}}\n",
+        "---\ntitle: Check docs, then improve the software\npurpose: Agents compare a project's docs with its code, fix the top gaps and update the docs.\nagents: Builder, Reviewer\nvars: project=, path=, build=npm run build, commit=no\n---\nProject {{project}} in {{path}}.\n1. Read README and docs/*.md. List what the docs promise that the code does not do.\n2. Fix the top 3 gaps. Run `{{build}}` until it passes.\n3. Update the MD docs so they match the code.\n{{#if commit}}4. Commit with a clear message (no push).{{/if}}\n{{#unless commit}}4. Do not commit; leave the diff for the owner.{{/unless}}\n",
     ),
     (
         "asset-inventory",
-        "---\ntitle: Media asset inventory\nagents: Producer, Writer\nvars: project=, folder=, output=shared/ASSETS.md\n---\nInventory {{folder}} for {{project}}. Read-only: never move, rename or delete originals.\nWrite {{output}}: folder tree (2 levels), counts and sizes by kind (video, image, audio, docs), newest files, gaps.\nThe Writer turns it into a one-page outline and lists missing shots or documents.\n",
+        "---\ntitle: Media asset inventory\npurpose: Agents list a media folder (read-only) and write an inventory with gaps.\nagents: Producer, Writer\nvars: project=, folder=, output=shared/ASSETS.md\n---\nInventory {{folder}} for {{project}}. Read-only: never move, rename or delete originals.\nWrite {{output}}: folder tree (2 levels), counts and sizes by kind (video, image, audio, docs), newest files, gaps.\nThe Writer turns it into a one-page outline and lists missing shots or documents.\n",
     ),
     (
         "code-style-pass",
-        "---\ntitle: Code style pass (variables at the top)\nagents: Refactorer, Reviewer\nvars: path=, files=, tests=cargo test --release\n---\nIn {{path}} ({{files}}): move configuration values, magic numbers and lookup tables to named constants at the top of each module, and pass them down as function parameters instead of reading globals inside helpers. Keep behaviour identical. Run `{{tests}}` after each file. The Reviewer checks every diff hunk for behaviour changes.\n",
+        "---\ntitle: Code style pass (variables at the top)\npurpose: Agents move magic values to constants at the top and pass them down, behaviour unchanged.\nagents: Refactorer, Reviewer\nvars: path=, files=, tests=cargo test --release\n---\nIn {{path}} ({{files}}): move configuration values, magic numbers and lookup tables to named constants at the top of each module, and pass them down as function parameters instead of reading globals inside helpers. Keep behaviour identical. Run `{{tests}}` after each file. The Reviewer checks every diff hunk for behaviour changes.\n",
     ),
 ];
 
@@ -205,12 +205,18 @@ pub fn init(data_root: &Path) {
     }
 }
 
+/// Purpose line of a built-in seed (for seeds written before `purpose:` existed).
+fn seed_purpose(name: &str) -> String {
+    SEED.iter().find(|(n, _)| *n == name).and_then(|(_, t)| split_front(t).0.get("purpose").cloned()).unwrap_or_default()
+}
+
 fn pb_json(name: &str, text: &str) -> Json {
     let (meta, body) = split_front(text);
     let vars = parse_vars(meta.get("vars").map(String::as_str).unwrap_or(""));
     Json::obj(vec![
         ("name", s(name)),
         ("title", s(meta.get("title").map(String::as_str).unwrap_or(name))),
+        ("purpose", s(&meta.get("purpose").cloned().unwrap_or_else(|| seed_purpose(name)))),
         ("agents", Json::Arr(meta.get("agents").map(|a| a.split(',').map(|x| s(x.trim())).filter(|x| x.as_str() != Some("")).collect()).unwrap_or_default())),
         ("vars", Json::Obj(vars.iter().map(|(k, v)| (k.clone(), s(v))).collect())),
         ("used", Json::Arr(variables_in(&body).iter().map(|v| s(v)).collect())),

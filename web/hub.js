@@ -10,8 +10,10 @@
   const open = (path) => Z.api('/api/hub/open', { path }).then(() => Z.status('opened ' + path, 'ok')).catch((e) => Z.status(e.message, 'error'));
   const pill = (txt, cls) => h('span', { class: 'hub-pill ' + (cls || ''), text: txt });
   const hueOf = (p) => { let x = 7; for (const c of p || '') x = (x * 31 + c.charCodeAt(0)) % 360; return x; };
+  // provider colour = its contract colour (plan.js), so Usage matches the pill; hashed hue only for unknown providers
+  const colourOf = (prov) => (Z.Plan && Z.Plan.providerColour && Z.Plan.providerColour(prov)) || `hsl(${hueOf(prov)} 70% 58%)`;
 
-  function spark(points, w = 220, hgt = 36, hue = 190) {
+  function spark(points, w = 220, hgt = 36, colour = 'var(--cyan)') {
     if (!points.length) return h('span', { class: 'muted small hub-nospark', text: 'idle 30 d' });
     const max = Math.max(...points.map((p) => p[1]), 1);
     const d0 = Math.floor(Date.now() / 86400000) - 29;
@@ -20,15 +22,17 @@
     for (const [day, v] of points) {
       const i = day - d0; if (i < 0 || i > 29) continue;
       const bh = Math.max(2, (v / max) * (hgt - 2));
-      svg.append(h('svg:rect', { x: (i * bw + 1).toFixed(1), y: (hgt - bh).toFixed(1), width: (bw - 2).toFixed(1), height: bh.toFixed(1), rx: 1.5, style: `fill:hsl(${hue} 70% 60%)` }, h('svg:title', { text: `${new Date(day * 86400000).toDateString()}: ${fmtTok(v)} tokens` })));
+      svg.append(h('svg:rect', { x: (i * bw + 1).toFixed(1), y: (hgt - bh).toFixed(1), width: (bw - 2).toFixed(1), height: bh.toFixed(1), rx: 1.5, style: `fill:${colour}` }, h('svg:title', { text: `${new Date(day * 86400000).toDateString()}: ${fmtTok(v)} tokens` })));
     }
     return svg;
   }
 
-  const TABS = [['usage', '◔ Usage'], ['accounts', '🔑 Accounts & sites'], ['machines', '🖥 Machines & models'], ['assets', '🗂 Assets'], ['repos', '⎇ GitHub']];
+  // tabs answer 'who does what where': how much is used, which services, where it runs, what it works on
+  const TABS = [['usage', '◔ Usage & pace'], ['accounts', '🔑 Who · services'], ['machines', '🖥 Where · machines'], ['assets', '🗂 What · assets'], ['repos', '⎇ What · code']];
 
   async function renderUsage(el, force) {
     const a = await Z.api('/api/hub/accounts' + (force ? '?refresh=1' : ''));
+    if (Z.Plan) { Z.Plan.accounts = a; }
     const u = a.usage || {};
     if (u.pending) { el.replaceChildren(Z.empty('Reading Hermes usage… (first scan)')); setTimeout(() => HUB.tab === 'usage' && paint(), 2500); return; }
     const byProv = {};
@@ -49,10 +53,11 @@
       const f = p.tokens / Math.max(total, 1); if (f <= 0) continue;
       const a0 = acc * 2 * Math.PI - Math.PI / 2, a1 = (acc + f) * 2 * Math.PI - Math.PI / 2; acc += f;
       const big = f > 0.5 ? 1 : 0, R = 50;
-      ring.append(h('svg:path', { d: `M ${60 + R * Math.cos(a0)} ${60 + R * Math.sin(a0)} A ${R} ${R} 0 ${big} 1 ${60 + R * Math.cos(a1)} ${60 + R * Math.sin(a1)}`, style: `stroke:hsl(${hueOf(p.provider)} 70% 58%);stroke-width:16;fill:none` }, h('svg:title', { text: `${p.provider}: ${Z.pct(f)}` })));
+      ring.append(h('svg:path', { d: `M ${60 + R * Math.cos(a0)} ${60 + R * Math.sin(a0)} A ${R} ${R} 0 ${big} 1 ${60 + R * Math.cos(a1)} ${60 + R * Math.sin(a1)}`, style: `stroke:${colourOf(p.provider)};stroke-width:16;fill:none` }, h('svg:title', { text: `${p.provider}: ${Z.pct(f)}` })));
     }
     const ringBox = h('div', { class: 'hub-ringbox' }, ring, h('div', { class: 'hub-ringlbl' }, h('b', { text: fmtTok(total) }), h('span', { class: 'small muted', text: 'tokens, all time' })));
     el.replaceChildren(
+      h('div', { class: 'hub-wide hub-plans' }, Z.paceGauge ? Z.paceGauge() : null, Z.accountsCard ? Z.accountsCard() : null),
       h('section', { class: 'panel plane hub-wide' },
         head('WHO answers', 'Hermes routing on this machine'),
         h('div', { class: 'hub-route' },
@@ -62,16 +67,16 @@
       h('section', { class: 'panel plane hub-wide' },
         head('HOW MUCH', 'Usage per provider — totals; bars = last 30 days', h('button', { class: 'chip', text: u.refreshing ? '↻ refreshing…' : '↻ Refresh', onclick: () => paint(true) })),
         h('div', { class: 'hub-provs' }, provs.map((p) => {
-          const hue = hueOf(p.provider);
+          const col = colourOf(p.provider);
           return h('details', { class: 'card hub-prov' },
             h('summary', {},
-              h('span', { class: 'hub-dot', style: `background:hsl(${hue} 70% 60%)` }),
+              h('span', { class: 'hub-dot', style: `background:${col}` }),
               h('b', { class: 'hub-prov-name', text: p.provider }),
-              h('span', { class: 'hub-bar' }, h('span', { style: `width:${(100 * p.tokens / maxTok).toFixed(1)}%;background:hsl(${hue} 70% 55%)` })),
+              h('span', { class: 'hub-bar' }, h('span', { style: `width:${(100 * p.tokens / maxTok).toFixed(1)}%;background:${col}` })),
               h('span', { class: 'mono', text: fmtTok(p.tokens) + ' tok' }),
               h('span', { class: 'mono muted', text: Z.num(p.calls) + ' calls' }),
               h('span', { class: 'mono', text: usd(p.cost) }),
-              spark(daily[p.provider] || [], 180, 28, hue),
+              spark(daily[p.provider] || [], 180, 28, col),
               h('span', { class: 'muted small', text: 'last ' + ago(p.last) })),
             h('table', { class: 'hub-table' }, h('tr', {}, ['model', 'sessions', 'calls', 'input', 'output', 'cache read', 'cost', 'last used'].map((t) => h('th', { text: t }))),
               p.models.map((m) => h('tr', {}, h('td', { text: m.model }), h('td', { text: Z.num(m.sessions) }), h('td', { text: Z.num(m.calls) }), h('td', { text: fmtTok(m.input) }), h('td', { text: fmtTok(m.output) }), h('td', { text: fmtTok(m.cache_read) }), h('td', { text: usd(Math.max(m.cost || 0, m.est_cost || 0)) }), h('td', { text: ago(m.last_seen) })))));
@@ -206,136 +211,13 @@
   Z.register('hub', {
     title: 'Hub',
     async render() {
-      Z.$('#top-extra').append(h('div', { class: 'hub-tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { class: 'chip', role: 'tab', 'aria-selected': String(HUB.tab === id), text: label, onclick: (ev) => { HUB.tab = id; localStorage.setItem('zorganic.hub.tab', id); for (const b of Z.$$('.hub-tabs .chip')) b.setAttribute('aria-selected', String(b === ev.currentTarget)); paint(); } }))));
-      Z.$('#view').append(h('div', { id: 'hub-body', class: 'hub' }, Z.empty('loading…')));
+      // tabs live above the body (not the top bar) so they never get squeezed
+      const tabs = h('div', { class: 'hub-tabs', role: 'tablist' }, TABS.map(([id, label]) => h('button', { class: 'chip', role: 'tab', 'aria-selected': String(HUB.tab === id), text: label, onclick: (ev) => { HUB.tab = id; localStorage.setItem('zorganic.hub.tab', id); for (const b of Z.$$('.hub-tabs .chip')) b.setAttribute('aria-selected', String(b === ev.currentTarget)); paint(); } })));
+      Z.$('#view').append(h('div', { class: 'hub-shell' }, tabs, h('div', { id: 'hub-body', class: 'hub' }, Z.empty('loading…'))));
+
       paint();
     },
   });
 
-  // ═════════════════════════════ DUO ═════════════════════════════
-  const DUO = { sel: localStorage.getItem('zorganic.duo.sel') || '', timer: null, tpl: null };
-
-  function agentFields(prefix, def) {
-    const box = h('fieldset', { class: 'card hub-agent' }, h('legend', { text: 'Agent ' + prefix.toUpperCase() }),
-      h('label', {}, h('span', { class: 'small muted', text: 'Name' }), h('input', { name: prefix + '_name', value: def.name })),
-      h('label', {}, h('span', { class: 'small muted', text: 'Role / persona' }), h('textarea', { name: prefix + '_role', rows: 3 })),
-      h('div', { class: 'hub-row' },
-        h('label', { class: 'grow' }, h('span', { class: 'small muted', text: 'Provider (blank = Hermes default)' }), h('input', { name: prefix + '_provider', placeholder: 'e.g. opencode-go' })),
-        h('label', { class: 'grow' }, h('span', { class: 'small muted', text: 'Model' }), h('input', { name: prefix + '_model', placeholder: 'e.g. kimi-k2.6' }))));
-    box.querySelector('textarea').value = def.role || '';
-    return box;
-  }
-
-  function newDuoForm(t) {
-    t = t || {};
-    const f = h('form', { class: 'panel plane duo-new' },
-      head('NEW', t.title ? 'Launch: ' + t.title : 'Start a conversation between two agents'),
-      h('div', { class: 'hub-row' },
-        h('label', { class: 'grow' }, h('span', { class: 'small muted', text: 'Title' }), h('input', { name: 'title', value: t.title || '' })),
-        h('label', { class: 'grow' }, h('span', { class: 'small muted', text: 'Project folder (agents work here)' }), h('input', { name: 'workdir', value: t.path || '', placeholder: '~/Desktop/…' })),
-        h('label', {}, h('span', { class: 'small muted', text: 'Turns' }), h('input', { name: 'turns', type: 'number', value: 6, min: 1, max: 40 })),
-        h('label', { class: 'chip' }, h('input', { type: 'checkbox', name: 'solo' }), ' Solo (one agent)')),
-      h('div', { class: 'duo-agents' }, agentFields('a', { name: 'Ada', role: t.agent_a || 'Builder: does the work in the project and verifies it runs.' }), agentFields('b', { name: 'Bram', role: t.agent_b || 'Reviewer: checks the work, tests it, and hands concrete fixes back through the partner inbox.' })),
-      h('label', {}, h('span', { class: 'small muted', text: 'Opening message (your order)' }), h('textarea', { name: 'opener', rows: 5 })),
-      h('div', { class: 'hub-row' }, h('button', { class: 'btn primary', type: 'submit', text: '▶ Start duo' }), h('span', { class: 'small muted', text: 'Each turn runs `hermes chat -Q` in the project folder. Agents can write into each other\'s inbox/; every reply is also dropped there. Stop takes effect between turns.' })));
-    f.querySelector('[name=opener]').value = t.improved || t.text || '';
-    f.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const v = (k) => f.querySelector(`[name=${k}]`).value;
-      const body = { title: v('title'), workdir: v('workdir'), turns: Number(v('turns')), solo: f.querySelector('[name=solo]').checked, opener: v('opener'), template: t.id || '',
-        a: { name: v('a_name'), role: v('a_role'), provider: v('a_provider'), model: v('a_model') }, b: { name: v('b_name'), role: v('b_role'), provider: v('b_provider'), model: v('b_model') } };
-      try { const d = await Z.api('/api/hub/duo', body); DUO.sel = d.id; localStorage.setItem('zorganic.duo.sel', d.id); DUO.tpl = null; Z.status('duo started', 'ok'); renderDuo(); } catch (e) { Z.status(e.message, 'error'); }
-    });
-    return f;
-  }
-
-  async function renderTemplates(el) {
-    const t = await Z.api('/api/hub/templates');
-    const busy = new Set(t.improving || []);
-    el.replaceChildren(h('section', { class: 'panel plane' }, head('READY', 'Pre-written orders — launch as a duo, or improve them with AI first', h('button', { class: 'chip', text: '＋ New', onclick: () => editTpl({}) })),
-      h('div', { class: 'duo-tpls' }, (t.templates || []).map((x) => h('div', { class: 'card duo-tpl' },
-        h('div', { class: 'hub-row' }, h('b', { text: x.title }), h('span', { class: 'grow' }), pill(x.project)),
-        h('div', { class: 'small mono muted', text: x.path }),
-        h('div', { class: 'small duo-tpl-text', text: x.text }),
-        x.improved ? h('div', { class: 'duo-improved' }, h('div', { class: 'wl', text: 'AI PROPOSAL' }), h('div', { class: 'small duo-tpl-text', text: x.improved }), h('div', { class: 'hub-row' }, h('button', { class: 'chip', text: '✓ Accept', onclick: async () => { await Z.api('/api/hub/templates', { id: x.id, accept: true }); renderDuo(); } }), h('button', { class: 'chip ghost', text: 'Use once', onclick: () => { DUO.tpl = x; renderDuo(); } }))) : null,
-        x.improve_error ? h('div', { class: 'small warnc', text: 'improve failed: ' + x.improve_error }) : null,
-        h('div', { class: 'hub-row' },
-          h('button', { class: 'btn', text: '▶ Launch', onclick: () => { DUO.tpl = { ...x, improved: '' }; DUO.sel = ''; renderDuo(); } }),
-          h('button', { class: 'chip', text: busy.has(x.id) ? '✨ improving…' : '✨ Improve with AI', disabled: busy.has(x.id), onclick: async () => { await Z.api('/api/hub/templates/improve', { id: x.id }); Z.status('an agent is rewriting it — the proposal appears on the card', 'ok'); renderDuo(); } }),
-          h('button', { class: 'chip ghost', text: '✎', onclick: () => editTpl(x) }),
-          (x.history || []).length ? h('span', { class: 'small muted', text: `v${x.history.length + 1}` }) : null))))));
-    if (busy.size) setTimeout(() => Z.view === 'duo' && !DUO.sel && !DUO.tpl && renderDuo(), 5000);
-  }
-
-  function editTpl(x) {
-    const f = h('form', { class: 'card hub-form duo-edit' }, [['title', 'Title'], ['project', 'Project'], ['path', 'Folder'], ['agent_a', 'Agent A role'], ['agent_b', 'Agent B role'], ['text', 'Order']].map(([k, l]) => { const i = h(k === 'text' || k.startsWith('agent') ? 'textarea' : 'input', { name: k, rows: k === 'text' ? 6 : 2 }); i.value = x[k] || ''; return h('label', {}, h('span', { class: 'small muted', text: l }), i); }),
-      h('div', { class: 'hub-row' }, h('button', { class: 'btn primary', type: 'submit', text: 'Save' }), x.id ? h('button', { class: 'btn ghost', type: 'button', text: 'Delete', onclick: async () => { if (confirm('Delete template?')) { await Z.api('/api/hub/templates', { id: x.id, delete: true }); renderDuo(); } } }) : null, h('button', { class: 'btn ghost', type: 'button', text: 'Cancel', onclick: () => f.remove() })));
-    f.addEventListener('submit', async (ev) => { ev.preventDefault(); const b = { id: x.id || '' }; for (const k of ['title', 'project', 'path', 'agent_a', 'agent_b', 'text']) b[k] = f.querySelector(`[name=${k}]`).value; try { await Z.api('/api/hub/templates', b); renderDuo(); } catch (e) { Z.status(e.message, 'error'); } });
-    Z.$('#duo-main').prepend(f);
-  }
-
-  function fileList(label, files, space) {
-    return h('div', { class: 'duo-space card' }, h('div', { class: 'wl', text: label }),
-      files.length ? files.sort((a, b) => b.mtime - a.mtime).map((f) => h('button', { class: 'linkish small mono duo-file', text: f.path, title: `${Z.bytes(f.size)} · ${ago(f.mtime)}`, onclick: async () => { const r = await Z.api('/api/hub/file?path=' + encodeURIComponent(space + '/' + f.path)); Z.$('#duo-preview').replaceChildren(h('div', { class: 'wl', text: f.path }), h('pre', { class: 'hub-pre', text: r.text })); } })) : h('div', { class: 'small muted', text: 'empty' }));
-  }
-
-  async function renderConversation(el, id) {
-    let d;
-    try { d = await Z.api('/api/hub/duo?id=' + encodeURIComponent(id)); } catch (e) { DUO.sel = ''; return renderDuo(); }
-    const color = (who) => who === 'a' ? 'duo-a' : who === 'b' ? 'duo-b' : who === 'owner' ? 'duo-owner' : 'duo-sys';
-    const running = d.status === 'running';
-    const say = h('textarea', { rows: 2, placeholder: 'Say something to the agents…' });
-    const to = h('select', {}, h('option', { value: '', text: 'to both (next in turn)' }), h('option', { value: 'a', text: 'to ' + d.a.name + ' (speaks next)' }), h('option', { value: 'b', text: 'to ' + d.b.name + ' (speaks next)' }));
-    const prev = Z.$('#duo-log');
-    const atBottom = !prev || prev.scrollTop + prev.clientHeight >= prev.scrollHeight - 30;
-    const prevScroll = prev ? prev.scrollTop : 0;
-    el.replaceChildren(
-      h('section', { class: 'panel plane duo-conv' },
-        head('NOW', d.title,
-          pill(d.status + (d.speaking ? ` · ${d[d.speaking].name} is working…` : ''), running ? 'live' : d.status === 'error' ? 'warn' : ''),
-          h('span', { class: 'small mono muted', text: `turn ${d.turn}/${d.turns}` }),
-          running ? h('button', { class: 'btn', text: '■ Stop', onclick: async () => { await Z.api('/api/hub/duo/stop', { id }); Z.status('stops after the current turn', 'ok'); } })
-            : h('button', { class: 'btn primary', text: '▶ Resume', onclick: async () => { try { if (d.turn >= d.turns) await Z.api('/api/hub/duo/say', { id, text: '(owner) continue', add_turns: 4 }); await Z.api('/api/hub/duo/start', { id }); renderDuo(); } catch (e) { Z.status(e.message, 'error'); } } }),
-          h('button', { class: 'chip ghost', text: '📂', title: d.space, onclick: () => open(d.space) }),
-          !running ? h('button', { class: 'chip ghost', text: 'Archive', onclick: async () => { await Z.api('/api/hub/duo/delete', { id }); DUO.sel = ''; renderDuo(); } }) : null),
-        h('div', { class: 'small mono muted', text: 'project: ' + d.workdir + (d.solo ? '' : `   ·   ${d.a.name} (${d.a.model || 'default'}) ⇄ ${d.b.name} (${d.b.model || 'default'})`) }),
-        h('div', { class: 'duo-log', id: 'duo-log' }, d.transcript.map((m) => h('div', { class: 'duo-msg ' + color(m.who) + (m.kind === 'error' ? ' err' : '') },
-          h('div', { class: 'duo-who' }, h('b', { text: m.name }), h('span', { class: 'small muted', text: ' ' + new Date(m.at * 1000).toLocaleTimeString('en-GB') })),
-          h('div', { class: 'duo-text', text: m.text }))),
-          running && d.speaking ? h('div', { class: 'duo-msg typing ' + color(d.speaking) }, h('b', { text: d[d.speaking].name }), h('span', { class: 'muted', text: ' is working in the project…' })) : null),
-        h('div', { class: 'duo-say' }, say, to, h('button', { class: 'btn', text: 'Send', onclick: async () => { if (!say.value.trim()) return; await Z.api('/api/hub/duo/say', { id, text: say.value, to: to.value }); renderDuo(); } }))),
-      h('section', { class: 'panel plane duo-spaces' }, head('WHERE', 'Spaces'),
-        fileList(d.a.name + "'s space (A/)", d.files.A, d.space + '/A'), d.solo ? null : fileList(d.b.name + "'s space (B/)", d.files.B, d.space + '/B'), fileList('shared/', d.files.shared, d.space + '/shared'),
-        h('div', { id: 'duo-preview', class: 'card duo-preview' }, h('span', { class: 'small muted', text: 'click a file to read it' }))));
-    const log = Z.$('#duo-log'); if (log) log.scrollTop = atBottom ? log.scrollHeight : prevScroll;
-    clearTimeout(DUO.timer);
-    if (running) DUO.timer = setTimeout(() => { const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest('.duo-say'); if (Z.view === 'duo' && DUO.sel === id && !typing) renderDuo(); }, 4000);
-  }
-
-  async function renderDuo() {
-    const root = Z.$('#duo-root'); if (!root) return;
-    // Prefill from Playbooks ("Run as Duo") or Alt-aim ("Send to agent").
-    const pre = localStorage.getItem('zorganic.duo.prefill');
-    if (pre) {
-      localStorage.removeItem('zorganic.duo.prefill');
-      try { const p = JSON.parse(pre); DUO.sel = ''; DUO.tpl = { title: p.title || '', text: p.opener || '', path: p.path || '', agent_a: (p.agents || [])[0] ? p.agents[0] + ': ' : '', agent_b: (p.agents || [])[1] ? p.agents[1] + ': ' : '' }; } catch (e) { /* bad prefill */ }
-    }
-    const duos = await Z.api('/api/hub/duos').catch(() => []);
-    const side = h('aside', { class: 'panel plane duo-list' }, head('WHO', 'Conversations'),
-      h('button', { class: 'btn primary', text: '＋ New duo', onclick: () => { DUO.sel = ''; DUO.tpl = {}; renderDuo(); } }),
-      h('button', { class: 'btn', text: '☰ Templates', onclick: () => { DUO.sel = ''; DUO.tpl = null; renderDuo(); } }),
-      duos.map((d) => h('button', { class: 'card duo-item', 'aria-current': String(d.id === DUO.sel), onclick: () => { DUO.sel = d.id; localStorage.setItem('zorganic.duo.sel', d.id); renderDuo(); } },
-        h('div', {}, h('b', { text: d.title })), h('div', { class: 'small muted' }, `${d.a.name}${d.solo ? '' : ' ⇄ ' + d.b.name} · ${d.status} · ${d.turn}/${d.turns}`))));
-    const main = h('div', { id: 'duo-main', class: 'duo-main' });
-    root.replaceChildren(side, main);
-    if (DUO.sel && duos.some((d) => d.id === DUO.sel)) return renderConversation(main, DUO.sel);
-    if (DUO.tpl) return main.append(newDuoForm(DUO.tpl));
-    return renderTemplates(main);
-  }
-
-  Z.register('duo', {
-    title: 'Duo',
-    async render() { Z.$('#view').append(h('div', { id: 'duo-root', class: 'duo' }, Z.empty('loading…'))); renderDuo(); },
-    leave() { clearTimeout(DUO.timer); },
-  });
+  // Duo was replaced by the multi-agent Terminal view (web/terminal.js); its backend (/api/hub/duo*) stays for old conversations.
 })();

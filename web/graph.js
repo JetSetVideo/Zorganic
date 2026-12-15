@@ -8,8 +8,37 @@
   const COLS = ['user', 'team', 'agent', 'project', 'software', 'service', 'device', 'storage'];
   const KIND_LABEL = { user: 'Users', team: 'Teams', agent: 'Agents', project: 'Projects', software: 'Software', service: 'Services', device: 'Devices', storage: 'Storages' };
   const AXIS = { vertical: 'contains · member of · owns · manages', horizontal: 'uses · runs on · depends on · talks to', rights: 'grants R/W/X/A' };
-  const G = { tab: localStorage.getItem('zorganic.graph.tab') || 'map', sel: null, kind: 'software', showEmpty: false };
+  const G = { tab: localStorage.getItem('zorganic.graph.tab') || 'map', sel: null, multi: new Set(), kind: 'software', showEmpty: false, showBase: false };
   const ent = (id) => Z.entities.get(id);
+  // Map tuning: the owner is implicit (single account), so the user column and
+  // its self-edges are hidden; chip order is per kind and survives reloads.
+  const MAP = { hideKinds: ['user'], orderKey: 'zorganic.graph.order.', dragPx: 5, bandMin: 6 };
+  const ownerId = () => (Z.graph && Z.graph.user) || (Z.state && Z.state.user && Z.state.user.id) || '';
+  const savedOrder = (kind) => { try { return JSON.parse(localStorage.getItem(MAP.orderKey + kind) || '[]'); } catch (e) { return []; } };
+  const saveOrder = (kind, ids) => localStorage.setItem(MAP.orderKey + kind, JSON.stringify(ids));
+  // items in the saved order first, new ones after in their natural order
+  function ordered(items, order) {
+    const at = new Map(order.map((id, i) => [id, i]));
+    return items.map((e, i) => [e, at.has(e.id) ? at.get(e.id) : order.length + i]).sort((a, b) => a[1] - b[1]).map(([e]) => e);
+  }
+  // Role-default grants: an actor granted the same rights for the same reason
+  // on EVERY project is a blanket default, not a real link to each project.
+  function baselineEdges(g) {
+    const nProj = g.entities.filter((e) => e.kind === 'project').length, kindOf = new Map(g.entities.map((e) => [e.id, e.kind]));
+    const groups = new Map();
+    for (const e of g.edges) {
+      if (e.rel !== 'grants' || kindOf.get(e.to) !== 'project') continue;
+      const k = e.from + '\u0001' + e.rights + '\u0001' + e.why;
+      if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e);
+    }
+    return new Set([...groups.values()].filter((l) => nProj > 2 && l.length >= nProj).flat());
+  }
+  // the edges worth drawing on the map: no owner self-edges, no blanket defaults
+  function shownEdges(g) {
+    const base = G.showBase ? new Set() : baselineEdges(g), me = ownerId();
+    return g.edges.filter((e) => !base.has(e) && e.from !== me && e.to !== me);
+  }
+  const selIds = () => (G.multi.size ? [...G.multi] : G.sel ? [G.sel] : []);
 
   function isOwner() { const u = Z.state && Z.state.user; return u && ['owner', 'admin'].includes(u.props.role); }
   function ago(e) { return e.updated ? Z.ago(e.updated) : ''; }
@@ -39,13 +68,15 @@
   // ───────────────────────────── map ─────────────────────────────
   function map(host) {
     const g = Z.graph;
-    const cols = COLS.map((k) => {
-      const items = g.entities.filter((e) => e.kind === k);
+    const cols = COLS.filter((k) => !MAP.hideKinds.includes(k)).map((k) => {
+      const items = ordered(g.entities.filter((e) => e.kind === k), savedOrder(k));
       const sub = k === 'agent' ? ` ${items.length} (${items.filter((e) => Z.personas.has(e.id)).length} swarm · ${items.filter((e) => !Z.personas.has(e.id)).length} native crew)` : ' ' + items.length;
       return h('div', { class: 'gcol', 'data-kind': k }, h('div', { class: 'gcol-head' }, h('span', { text: KIND_LABEL[k] }), h('span', { class: 'muted', text: sub })),
         ...items.map((e) => {
-          const n = h('button', { class: 'gnode card' + (G.sel === e.id ? ' sel' : '') + (e.prov === 'declared' ? ' declared' : ''), 'data-id': e.id, title: `${e.name} · ${e.kind}${e.status ? ' · ' + e.status : ''}`, onclick: () => select(e.id) },
+          const on = G.multi.has(e.id) || G.sel === e.id;
+          const n = h('button', { class: 'gnode card' + (on ? ' sel on' : '') + (e.prov === 'declared' ? ' declared' : ''), 'data-id': e.id, 'data-kind': e.kind, 'aria-pressed': String(on), title: `${e.name} · ${e.kind}${e.status ? ' · ' + e.status : ''} — click to toggle · shift/ctrl+click adds · drag to reorder` },
             Z.glyph(e.kind, Z.monogram(e.name), Z.hueOf(e.id), 22), h('span', { class: 'gnode-name', text: e.name }));
+          n.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(e.id, ev.shiftKey || ev.ctrlKey || ev.metaKey); } };
           return n;
         }));
     });
@@ -57,12 +88,13 @@
     const vp = h('div', { class: 'gvp' + (Z.panzoom ? '' : ' nopz'), 'data-c': 'Graph/Viewport' }, world);
     host.replaceChildren(h('div', { class: 'gmap' }, h('div', { class: 'legend' },
       h('span', { class: 'lg lg-vertical', text: 'vertical — ' + AXIS.vertical }), h('span', { class: 'lg lg-horizontal', text: 'horizontal — ' + AXIS.horizontal }), h('span', { class: 'lg lg-rights', text: 'rights — ' + AXIS.rights }),
-      h('span', { class: 'muted', text: G.sel ? ` · showing relations of ${ent(G.sel)?.name}` : ' · click any node to see its relations' }),
-      h('span', { class: 'muted small', text: ' · drag to move · pinch or ⌘/ctrl+scroll to zoom · ⤢ fits all' })), vp));
+      h('button', { class: 'chip gtoggle' + (G.showBase ? ' on' : ''), 'aria-pressed': String(G.showBase), title: 'role-default grants that give an agent the same rights on every project', text: G.showBase ? 'default rights shown' : 'default rights hidden', onclick: () => { G.showBase = !G.showBase; paint(); } }),
+      h('span', { class: 'muted', text: selIds().length > 1 ? ` · ${selIds().length} selected` : G.sel ? ` · showing relations of ${ent(G.sel)?.name}` : ' · click a chip to toggle it' }),
+      h('span', { class: 'muted small', text: ' · shift/ctrl+click adds · shift+drag on empty space selects an area · drag a chip to reorder · esc clears' })), vp));
     const ctx = { board, svg, world, vp, mini: null };
     if (Z.panzoom) {
       let ctl = null;
-      G.pz = Z.panzoom(vp, { min: 0.15, max: 3, ignore: 'input, select, textarea, a, [data-no-pan]', onChange: (s) => {
+      G.pz = Z.panzoom(vp, { min: 0.15, max: 3, ignore: 'input, select, textarea, a, [data-no-pan], .gnode', dragTarget: (e) => !e.shiftKey, onChange: (s) => {
         G.view = s; world.style.transform = `translate(${s.x}px, ${s.y}px) scale(${s.k})`;
         if (ctl) ctl.update(s); if (ctx.mini) ctx.mini.view();
       } });
@@ -73,6 +105,8 @@
       if (G.view) G.pz.set(G.view.x, G.view.y, G.view.k); else ctl.update(G.pz.state);
     }
     const redraw = () => { if (!board.isConnected) return; drawEdges(board, svg); if (ctx.mini) ctx.mini.draw(); };
+    chipDrag(board, redraw);
+    rubberBand(vp, board);
     requestAnimationFrame(() => { redraw(); if (Z.panzoom && !G.view) fit(ctx, true); });
     if (window.ResizeObserver) { G.ro = new ResizeObserver(() => requestAnimationFrame(redraw)); G.ro.observe(board); }
   }
@@ -98,18 +132,75 @@
   function drawEdges(board, svg) {
     for (const p of svg.querySelectorAll('path.gedge')) p.remove();
     for (const n of board.querySelectorAll('.gnode.linked')) n.classList.remove('linked');
-    if (!G.sel) return;
+    const sel = new Set(selIds()); if (!sel.size) return;
     svg.setAttribute('width', board.offsetWidth); svg.setAttribute('height', board.offsetHeight);
     const at = (id) => { const n = board.querySelector(`[data-id="${CSS.escape(id)}"]`); if (!n) return null; const r = boxOf(board, n); return [r.x, r.y + r.h / 2, r.w]; };
-    const edges = Z.graph.edges.filter((e) => e.from === G.sel || e.to === G.sel);
+    const edges = shownEdges(Z.graph).filter((e) => sel.has(e.from) || sel.has(e.to));
     for (const e of edges) {
       const a = at(e.from), c = at(e.to); if (!a || !c) continue;
       const x1 = a[0] + (a[0] < c[0] ? a[2] : 0), x2 = c[0] + (a[0] < c[0] ? 0 : c[2]);
       const dx = Math.max(40, Math.abs(x2 - x1) / 2) * (x2 > x1 ? 1 : -1);
       svg.append(h('svg:path', { d: `M${x1} ${a[1]} C${x1 + dx} ${a[1]} ${x2 - dx} ${c[1]} ${x2} ${c[1]}`, class: 'gedge ax-' + e.axis, 'marker-end': 'url(#arrow-' + e.axis + ')' }));
-      board.querySelector(`[data-id="${CSS.escape(e.from === G.sel ? e.to : e.from)}"]`)?.classList.add('linked');
+      for (const id of [e.from, e.to]) if (!sel.has(id)) board.querySelector(`[data-id="${CSS.escape(id)}"]`)?.classList.add('linked');
     }
   }
+  // Chips: a press that moves reorders the chip inside its column (order is
+  // saved per kind); a press that does not move toggles it on/off.
+  function chipDrag(board, redraw) {
+    board.addEventListener('pointerdown', (e) => {
+      const chip = e.target.closest('.gnode'); if (!chip || e.button !== 0) return;
+      e.preventDefault();
+      const col = chip.parentElement, x0 = e.clientX, y0 = e.clientY, k = zoomK();
+      let moving = false, ghost = null, mark = null;
+      const siblings = () => [...col.querySelectorAll('.gnode')].filter((n) => n !== chip);
+      const slot = (y) => siblings().find((n) => { const r = n.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+      const move = (ev) => {
+        if (!moving && Math.hypot(ev.clientX - x0, ev.clientY - y0) < MAP.dragPx) return;
+        if (!moving) { moving = true; chip.classList.add('dragging'); ghost = chip.cloneNode(true); ghost.classList.add('gghost'); ghost.style.width = chip.offsetWidth + 'px'; col.append(ghost); mark = h('div', { class: 'gdrop-mark' }); }
+        ghost.style.transform = `translate(${(ev.clientX - x0) / k}px, ${(ev.clientY - y0) / k + chip.offsetTop - ghost.offsetTop}px)`;
+        const before = slot(ev.clientY); if (before) col.insertBefore(mark, before); else col.append(mark);
+        col.append(ghost);
+      };
+      const up = (ev) => {
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+        if (!moving) { toggle(chip.dataset.id, ev.shiftKey || ev.ctrlKey || ev.metaKey); return; }
+        ghost.remove(); chip.classList.remove('dragging');
+        if (mark.parentElement) { col.insertBefore(chip, mark); mark.remove(); }
+        saveOrder(chip.dataset.kind, [...col.querySelectorAll('.gnode')].map((n) => n.dataset.id));
+        Z.track('reach', 'graph/reorder'); redraw();
+      };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    });
+  }
+  // Shift+drag on empty space draws a selection band; every chip it touches is added.
+  function rubberBand(vp, board) {
+    vp.addEventListener('pointerdown', (e) => {
+      if (!e.shiftKey || e.button !== 0 || e.target.closest('.gnode, .zoom-ctl, .gmini')) return;
+      const vb = vp.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY;
+      const band = h('div', { class: 'gband' }); vp.append(band);
+      const rect = (ev) => ({ l: Math.min(x0, ev.clientX), t: Math.min(y0, ev.clientY), r: Math.max(x0, ev.clientX), b: Math.max(y0, ev.clientY) });
+      const move = (ev) => { const r = rect(ev); Object.assign(band.style, { left: r.l - vb.left + 'px', top: r.t - vb.top + 'px', width: r.r - r.l + 'px', height: r.b - r.t + 'px' }); };
+      const up = (ev) => {
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); band.remove();
+        const r = rect(ev); if (r.r - r.l < MAP.bandMin && r.b - r.t < MAP.bandMin) return;
+        const hit = [...board.querySelectorAll('.gnode')].filter((n) => { const q = n.getBoundingClientRect(); return q.right > r.l && q.left < r.r && q.bottom > r.t && q.top < r.b; });
+        if (G.sel) G.multi.add(G.sel);
+        for (const n of hit) G.multi.add(n.dataset.id);
+        if (hit.length) { G.sel = hit[hit.length - 1].dataset.id; paint(); }
+      };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    });
+  }
+  // plain click: this chip alone (or off if it was the only one on); additive: toggle it in the set
+  function toggle(id, additive) {
+    const cur = new Set(selIds());
+    if (additive) { if (cur.has(id)) cur.delete(id); else cur.add(id); } else if (cur.size === 1 && cur.has(id)) cur.clear(); else { cur.clear(); cur.add(id); }
+    G.multi = cur.size > 1 ? cur : new Set();
+    G.sel = cur.has(id) ? id : [...cur].pop() || null;
+    Z.track('reach', 'graph/select'); paint();
+  }
+  function clearSel() { if (!G.sel && !G.multi.size) return; G.sel = null; G.multi = new Set(); paint(); }
+
   // Minimap: every node as a dot, the visible region as a frame; click or drag to move there.
   function minimap(ctx) {
     const { board, vp } = ctx;
@@ -239,6 +330,7 @@
   // ───────────────────────────── inspector ─────────────────────────────
   function inspector() {
     const box = Z.$('#ginspect'); if (!box) return;
+    if (G.multi.size > 1) { box.replaceChildren(...multiPanel([...G.multi].map(ent).filter(Boolean))); return; }
     const e = G.sel && ent(G.sel);
     if (!e) { box.replaceChildren(h('h2', { text: 'Inspector' }), h('p', { class: 'muted', text: 'Select an entity to see what it is, where it sits, what it relates to and why.' }), isOwner() ? createForm() : null); return; }
     const g = Z.graph;
@@ -255,6 +347,27 @@
       h('h4', { text: `Relations out → (${out.length})` }), ...out.map((x) => relRow(x, x.to)),
       h('h4', { text: `← Relations in (${inc.length})` }), ...inc.map((x) => relRow(x, x.from)),
       isOwner() ? editForm(e) : h('p', { class: 'muted small', text: 'Read-only: you are not an owner or admin.' }));
+  }
+
+  // Several chips on: list them and offer to put the agents (and teams) into a team.
+  function multiPanel(list) {
+    const agents = list.filter((e) => e.kind === 'agent' || e.kind === 'user');
+    const teams = Z.graph.entities.filter((e) => e.kind === 'team');
+    const pick = h('select', { 'aria-label': 'team' }, h('option', { value: '', text: '+ new team…' }), ...teams.map((t) => h('option', { value: t.id, text: t.name })));
+    const name = h('input', { type: 'text', placeholder: 'new team name', value: agents.length ? agents.slice(0, 2).map((a) => a.name.split(' ')[0]).join(' & ') + ' team' : '' });
+    pick.onchange = () => { name.hidden = !!pick.value; };
+    const go = async () => {
+      try {
+        let team = pick.value;
+        if (!team) { if (!name.value.trim()) { Z.status('give the new team a name', 'warn'); return; } team = (await Z.api('/api/graph/entity', { kind: 'team', name: name.value.trim(), status: 'active', props: {}, why: 'formed in Graph from a multi-selection' })).id; }
+        for (const a of agents) await Z.api('/api/graph/link', { from: a.id, rel: 'member_of', to: team, rights: '', why: 'added in Graph (multi-select)' });
+        Z.status(`${agents.length} agent(s) → ${Z.nameOf(team)}`, 'ok'); G.multi = new Set(); G.sel = team; await reload();
+      } catch (err) { Z.status(err.message, 'warn'); }
+    };
+    return [h('h2', { text: 'Selection' }), h('p', { class: 'muted small', text: `${list.length} chips on · ${agents.length} agent(s) · shift/ctrl+click toggles one · esc clears` }),
+      h('div', { class: 'gsel-list' }, ...list.map((e) => h('button', { class: 'chip on', title: 'toggle off', onclick: () => toggle(e.id, true) }, Z.glyph(e.kind, Z.monogram(e.name), Z.hueOf(e.id), 14), ' ' + e.name))),
+      isOwner() && agents.length ? h('details', { class: 'sec', open: true }, h('summary', { text: 'Put the agents in a team' }), field('TEAM', pick), name, h('button', { class: 'btn primary', text: `Add ${agents.length} to team`, onclick: go })) : null,
+      h('button', { class: 'chip', text: 'Clear selection', onclick: clearSel })];
   }
 
   function field(label, input) { return h('label', { class: 'field' }, h('span', { class: 'wl', text: label }), input); }
@@ -296,7 +409,8 @@
   }
 
   async function reload() { await Z.refreshGraph(); await Z.refreshState(); paint(); Z.poll(); }
-  function select(id) { G.sel = id; Z.track('reach', 'graph/select'); paint(); }
+  function select(id) { G.sel = id; G.multi = new Set(); Z.track('reach', 'graph/select'); paint(); }
+  const onKey = (e) => { if (e.key === 'Escape' && Z.view === 'graph' && !e.target.closest('input, textarea, select')) clearSel(); };
 
   async function paint() {
     const host = Z.$('#gmain'); if (!host) return;
@@ -317,8 +431,9 @@
           h('button', { class: 'chip', 'data-tab': k, text: l, onclick: () => { G.tab = k; localStorage.setItem('zorganic.graph.tab', k); Z.track('reach', 'graph/' + k); paint(); } }))),
         h('span', { class: 'muted small grow', text: `${counts} · ${Z.graph.edges.length} relations` }));
       Z.$('#view').append(h('div', { class: 'graph-layout' }, h('div', { id: 'gmain', class: 'gmain plane' }), h('aside', { id: 'ginspect', class: 'ginspect well scroll', 'data-c': 'Graph/Inspector' })));
+      document.removeEventListener('keydown', onKey); document.addEventListener('keydown', onKey);
       await paint();
     },
-    leave() { dropNav(); },
+    leave() { dropNav(); document.removeEventListener('keydown', onKey); },
   });
 })();

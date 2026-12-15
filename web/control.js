@@ -179,7 +179,7 @@
       const calBtn = Z.views.calendar ? h('button', { class: 'chip', type: 'button', text: 'Open Calendar ›', onclick: () => Z.go('calendar') }) : null;
       Z.$('#view').append(h('div', { id: 'control', class: 'control', 'data-c': 'Control' },
         h('div', { class: 'span2 control-top' },
-          h('div', { class: 'now-col' }, h('div', { id: 'now-slot' }), Z.planCard ? Z.planCard({ compact: true }) : null),
+          h('div', { class: 'now-col' }, h('div', { id: 'now-slot' })), // plan usage lives in the top-bar pill only
           card('Next', 'plane next-panel', 'WHEN', 'next — the coming 12 hours', null, [calBtn], nextHost)),
         card('Projects', 'plane projects-panel', 'WHAT', 'to work on', null, [h('span', { class: 'pc-legend muted small', title: 'Each ring is a 24-hour clock with midnight at the top. Bright hours = when you usually work on the project (last 30 days); inner marks = today; the hand = now; a cyan ring = something runs on it; an amber dot = uncommitted changes. Scroll, drag or click a side card to turn the carousel. The swarm floor lives in Swarm.', text: 'ⓘ' }), pcBar], pcHost),
         card('Feed', 'well feed-panel', 'WHAT', 'happened — newest first', null, null, h('div', { id: 'feed', class: 'feed scroll' })),

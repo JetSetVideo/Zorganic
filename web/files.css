@@ -1,7 +1,8 @@
 /* Files view: Rows tree + sunburst. Kind colours mirror KINDS in views.js. */
 :root {
   --fk-folder: #E0A93A; --fk-video: #DC5C80; --fk-image: #5DB56A; --fk-code: #5B8DE6;
-  --fk-doc: #9473DD; --fk-audio: #3BBDB9; --fk-archive: #DD8550; --fk-other: #9AA3B0;
+  --fk-doc: #9473DD; --fk-audio: #3BBDB9; --fk-archive: #DD8550; --fk-other: #9AA3B0; --fk-mixed: #A39C8A;
+  --age-new: #6BC77A; --age-mid: var(--fg3); --age-old: #D9A441; --age-dead: #D9675B;
   --fr-indent: 18px;
 }
 
@@ -12,13 +13,21 @@
 .frows { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
 .fr-head, .fr-row {
   display: grid; align-items: center; column-gap: 14px;
-  grid-template-columns: minmax(0, 1fr) minmax(90px, 22%) 52px 84px 96px 84px;
+  grid-template-columns: minmax(0, 1fr) 92px 76px minmax(120px, 20%) 84px 84px;
 }
 .fr-head {
   padding: 6px 12px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
   color: var(--fg3); border-bottom: 1px solid var(--line2);
 }
-.fr-head .r, .fr-pc, .fr-sz, .fr-ct, .fr-mt { text-align: right; }
+.fr-head .r, .fr-sz, .fr-ct, .fr-mt { text-align: right; }
+.fr-head span[title] { cursor: help; }
+.fr-share { display: grid; grid-template-columns: minmax(0, 1fr) 46px; align-items: center; gap: 8px; }
+.fr-pc { text-align: right; }
+.fr-kind { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 9px; color: #15171b; }
+.fr-kind:empty { display: none; }
+.fr-mt.age-new { color: var(--age-new); } .fr-mt.age-mid { color: var(--fg3); }
+.fr-mt.age-old { color: var(--age-old); } .fr-mt.age-dead { color: var(--age-dead); }
 .fr-body { overflow: auto; flex: 1; min-height: 0; padding: 4px 0; outline: none; }
 .fr-body:focus-visible .fr-row.focus { box-shadow: inset 0 0 0 1px var(--fg3); }
 .fr-row {
@@ -50,7 +59,7 @@
 .fr-mt, .fr-ct { color: var(--fg3); }
 .k-folder { background: var(--fk-folder); } .k-video { background: var(--fk-video); } .k-image { background: var(--fk-image); }
 .k-code { background: var(--fk-code); } .k-doc { background: var(--fk-doc); } .k-audio { background: var(--fk-audio); }
-.k-archive { background: var(--fk-archive); } .k-other { background: var(--fk-other); }
+.k-archive { background: var(--fk-archive); } .k-other { background: var(--fk-other); } .k-mixed { background: var(--fk-mixed); }
 
 /* Sunburst */
 .sun-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }

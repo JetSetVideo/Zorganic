@@ -49,7 +49,9 @@ pub const DEFAULT_PORT: u16 = 7171;
 mod ext;
 use ext::{run_rec, run_rec_from, run_rec_json};
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const ASSETS: [(&str, &str, &str); 33] = [
+const ASSETS: [(&str, &str, &str); 40] = [
+    ("/docs.css", "text/css; charset=utf-8", include_str!("../web/docs.css")),
+    ("/telemetry.css", "text/css; charset=utf-8", include_str!("../web/telemetry.css")),
     ("/files.css", "text/css; charset=utf-8", include_str!("../web/files.css")),
     ("/projects.css", "text/css; charset=utf-8", include_str!("../web/projects.css")),
     ("/motion.css", "text/css; charset=utf-8", include_str!("../web/motion.css")),
@@ -65,11 +67,14 @@ const ASSETS: [(&str, &str, &str); 33] = [
     ("/scene.js", "text/javascript; charset=utf-8", include_str!("../web/scene.js")),
     ("/chips.js", "text/javascript; charset=utf-8", include_str!("../web/chips.js")),
     ("/calendar.js", "text/javascript; charset=utf-8", include_str!("../web/calendar.js")),
+    ("/modelpicker.js", "text/javascript; charset=utf-8", include_str!("../web/modelpicker.js")),
     ("/settings.js", "text/javascript; charset=utf-8", include_str!("../web/settings.js")),
     ("/core.js", "text/javascript; charset=utf-8", include_str!("../web/core.js")),
     ("/control.js", "text/javascript; charset=utf-8", include_str!("../web/control.js")),
     ("/swarm.js", "text/javascript; charset=utf-8", include_str!("../web/swarm.js")),
     ("/graph.js", "text/javascript; charset=utf-8", include_str!("../web/graph.js")),
+    ("/swarm.css", "text/css; charset=utf-8", include_str!("../web/swarm.css")),
+    ("/graph.css", "text/css; charset=utf-8", include_str!("../web/graph.css")),
     ("/studio.js", "text/javascript; charset=utf-8", include_str!("../web/studio.js")),
     ("/views.js", "text/javascript; charset=utf-8", include_str!("../web/views.js")),
     ("/playbooks.js", "text/javascript; charset=utf-8", include_str!("../web/playbooks.js")),
@@ -82,6 +87,8 @@ const ASSETS: [(&str, &str, &str); 33] = [
     ("/aim.js", "text/javascript; charset=utf-8", include_str!("../web/aim.js")),
     ("/aim.css", "text/css; charset=utf-8", include_str!("../web/aim.css")),
     ("/panels.js", "text/javascript; charset=utf-8", include_str!("../web/panels.js")),
+    ("/terminal.js", "text/javascript; charset=utf-8", include_str!("../web/terminal.js")),
+    ("/terminal.css", "text/css; charset=utf-8", include_str!("../web/terminal.css")),
     ("/panels.css", "text/css; charset=utf-8", include_str!("../web/panels.css")),
 ];
 const FAVICON: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#0B0F19'/><path d='M9 9h14L9 23h14' stroke='#06B6D4' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>";
@@ -397,6 +404,7 @@ fn build(opts: ServeOptions) -> Result<(Server, TcpListener), String> {
     if opts.persist {
         crate::hub::init(&data_root);
         crate::playbooks::init(&data_root);
+        crate::term::init(&data_root);
     }
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -432,6 +440,47 @@ fn serve_forever(srv: &mut Server, listener: TcpListener) {
             Err(e) => eprintln!("zorganic: accept: {e}"),
         }
     }
+}
+
+
+/// Max nodes visited when summarising one folder for the Files colours.
+const MIX_BUDGET: usize = 4000;
+
+/// Language label for a code file extension ("" when unknown).
+fn lang_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "rs" => "Rust", "ts" | "tsx" => "TypeScript", "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+        "py" => "Python", "go" => "Go", "swift" => "Swift", "c" | "h" | "cpp" | "cc" | "hpp" => "C/C++",
+        "java" | "kt" => "JVM", "rb" => "Ruby", "sh" | "bash" | "zsh" => "Shell",
+        "html" | "css" | "scss" | "vue" | "svelte" => "Web", "cs" => "C#", "php" => "PHP", "lua" => "Lua",
+        _ => "",
+    }
+}
+
+/// Dominant content of a folder by bytes: (kind, code language, newest mtime).
+/// kind is a Category name, or "mixed" when no kind holds half the bytes.
+fn folder_mix(t: &Tree, id: u32, budget: usize) -> (&'static str, &'static str, u64) {
+    let mut bytes = [0u64; Category::ALL.len()];
+    let mut langs: Vec<(&'static str, u64)> = Vec::new();
+    let (mut stack, mut seen, mut newest) = (vec![id], 0usize, t.node(id).mtime);
+    while let Some(n) = stack.pop() {
+        seen += 1;
+        if seen > budget { break; }
+        let nd = t.node(n);
+        newest = newest.max(nd.mtime);
+        if nd.is_dir { stack.extend(nd.children.iter().copied()); continue; }
+        if let Some(i) = Category::ALL.iter().position(|c| *c == nd.cat) { bytes[i] += nd.size; }
+        let l = lang_of(&nd.name);
+        if !l.is_empty() {
+            match langs.iter_mut().find(|x| x.0 == l) { Some(x) => x.1 += nd.size.max(1), None => langs.push((l, nd.size.max(1))) }
+        }
+    }
+    let total: u64 = bytes.iter().sum();
+    let (bi, bb) = bytes.iter().enumerate().max_by_key(|x| *x.1).map(|(i, b)| (i, *b)).unwrap_or((0, 0));
+    let kind = if total == 0 { "folder" } else if bb * 2 < total { "mixed" } else { Category::ALL[bi].name() };
+    let lang = langs.iter().max_by_key(|x| x.1).map(|x| x.0).unwrap_or("");
+    (kind, lang, newest)
 }
 
 impl Server {
@@ -547,7 +596,7 @@ impl Server {
                 let fresh = graph::seed(&seed_inputs(&self.app, sw, self.projects_dir.as_deref()));
                 graph::reconcile(&mut self.graph, &fresh);
                 self.save_graph();
-                self.emit(Event::sys("zorganic", "agent:network", "this Mac", &format!("detected {count} installed tools"), "which + --version", "the graph binds software to the machine it runs on", "ok"));
+                self.emit(Event::sys("zorganic", "agent:network", if cfg!(target_os = "macos") { "this Mac" } else { "this PC" }, &format!("detected {count} installed tools"), "which + --version", "the graph binds software to the machine it runs on", "ok"));
                 n += 1;
             }
         }
@@ -732,6 +781,17 @@ impl Server {
                 r.status = code;
                 r
             }
+            (m, p) if p.starts_with("/api/pm/") => {
+                let (code, text) = crate::projmeta::route(m, p, req.param("refresh").is_some(), &body(), &self.app.paths.root);
+                let mut r = Response::json(text); r.status = code; r
+            }
+            (m, p) if p.starts_with("/api/term/") => {
+                let param = |k: &str| req.param(k).map(String::from);
+                let (code, text) = crate::term::route(m, p, &param, &body());
+                let mut r = Response::json(text);
+                r.status = code;
+                r
+            }
             (m, p) if p.starts_with("/api/hub/") => {
                 let param = |k: &str| req.param(k).map(String::from);
                 let (code, text) = crate::hub::route(m, p, &param, &body());
@@ -904,6 +964,12 @@ impl Server {
                 if let Json::Obj(kv) = &mut j {
                     kv.push(("share".into(), Json::Num(t.node(c).size as f64 / total)));
                     kv.push(("path".into(), Json::Str(t.path_of(c).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())));
+                    if t.node(c).is_dir {
+                        let (kind, lang, newest) = folder_mix(t, c, MIX_BUDGET);
+                        kv.push(("kind".into(), Json::str(kind)));
+                        kv.push(("lang".into(), Json::str(lang)));
+                        kv.push(("newest".into(), Json::Num(newest as f64)));
+                    }
                     if depth > 1 && t.node(c).is_dir {
                         kv.push(("children".into(), self.children_json(c, RING2_TOP, depth - 1)));
                     }
