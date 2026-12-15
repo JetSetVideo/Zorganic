@@ -19,7 +19,9 @@
 
 use crate::agents::{R, X};
 use crate::ai;
-use crate::app::{App, Effect, Key, Mods};
+use crate::app::App;
+#[cfg(target_os = "macos")]
+use crate::app::{Effect, Key, Mods};
 use crate::config::{Paths, unix_now};
 use crate::flow::{self, Msg, RunContext, RunState};
 use crate::fsindex::{self, Category, ROOT, Tree};
@@ -28,6 +30,7 @@ use crate::{learn, schedule};
 use crate::http::{self, Parse, Request, Response};
 use crate::json::{self, Json};
 use crate::mesh::{self, Event, Mesh, PERSONAS};
+#[cfg(target_os = "macos")]
 use crate::platform::macos::gfx::Gfx;
 use crate::procs::{self, Procs};
 use crate::query::{self, Query};
@@ -46,7 +49,8 @@ pub const DEFAULT_PORT: u16 = 7171;
 mod ext;
 use ext::{run_rec, run_rec_from, run_rec_json};
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const ASSETS: [(&str, &str, &str); 22] = [
+const ASSETS: [(&str, &str, &str); 33] = [
+    ("/files.css", "text/css; charset=utf-8", include_str!("../web/files.css")),
     ("/projects.css", "text/css; charset=utf-8", include_str!("../web/projects.css")),
     ("/motion.css", "text/css; charset=utf-8", include_str!("../web/motion.css")),
     ("/projects.js", "text/javascript; charset=utf-8", include_str!("../web/projects.js")),
@@ -68,7 +72,17 @@ const ASSETS: [(&str, &str, &str); 22] = [
     ("/graph.js", "text/javascript; charset=utf-8", include_str!("../web/graph.js")),
     ("/studio.js", "text/javascript; charset=utf-8", include_str!("../web/studio.js")),
     ("/views.js", "text/javascript; charset=utf-8", include_str!("../web/views.js")),
+    ("/playbooks.js", "text/javascript; charset=utf-8", include_str!("../web/playbooks.js")),
+    ("/playbooks.css", "text/css; charset=utf-8", include_str!("../web/playbooks.css")),
     ("/boot.js", "text/javascript; charset=utf-8", include_str!("../web/boot.js")),
+    ("/hub.js", "text/javascript; charset=utf-8", include_str!("../web/hub.js")),
+    ("/hub.css", "text/css; charset=utf-8", include_str!("../web/hub.css")),
+    ("/profile.js", "text/javascript; charset=utf-8", include_str!("../web/profile.js")),
+    ("/profile.css", "text/css; charset=utf-8", include_str!("../web/profile.css")),
+    ("/aim.js", "text/javascript; charset=utf-8", include_str!("../web/aim.js")),
+    ("/aim.css", "text/css; charset=utf-8", include_str!("../web/aim.css")),
+    ("/panels.js", "text/javascript; charset=utf-8", include_str!("../web/panels.js")),
+    ("/panels.css", "text/css; charset=utf-8", include_str!("../web/panels.css")),
 ];
 const FAVICON: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#0B0F19'/><path d='M9 9h14L9 23h14' stroke='#06B6D4' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>";
 const TELEMETRY_CAP: usize = 2000;
@@ -109,6 +123,7 @@ struct AiJob {
 
 pub struct Server {
     app: App,
+    #[cfg(target_os = "macos")]
     scenes: HashMap<String, Gfx>,
     token: String,
     port: u16,
@@ -337,7 +352,7 @@ pub fn run(opts: ServeOptions) -> Result<(), String> {
     println!("Zorganic → {url}  (loopback only; preview proxy :{}; Ctrl-C to stop)", srv.preview_port);
     let _ = std::io::stdout().flush();
     if open {
-        let _ = std::process::Command::new("open").arg(&url).spawn();
+        crate::osshell::open_url(&url);
     }
     serve_forever(&mut srv, listener);
     Ok(())
@@ -379,6 +394,10 @@ fn build(opts: ServeOptions) -> Result<(Server, TcpListener), String> {
     }
     let app = App::with_roots(opts.paths, specs, opts.persist, roots).map_err(|e| format!("startup: {e}"))?;
     let listener = bind(opts.port)?;
+    if opts.persist {
+        crate::hub::init(&data_root);
+        crate::playbooks::init(&data_root);
+    }
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let token = crate::crypto::hex(&crate::crypto::random_bytes::<16>().map_err(|e| format!("token: {e}"))?);
@@ -445,6 +464,7 @@ impl Server {
         let (ai_tx, ai_rx) = mpsc::channel();
         let mut s = Server {
             app,
+            #[cfg(target_os = "macos")]
             scenes: HashMap::new(),
             token,
             port,
@@ -681,7 +701,11 @@ impl Server {
         if !http::host_allowed(req.header("host"), self.port) {
             return Response::error(403, "host not allowed");
         }
-        if req.path.starts_with("/api/") && !req.header("x-zorganic-token").is_some_and(|t| http::token_eq(t, &self.token)) {
+        // <img> cannot send headers: swarm screenshots accept the token as ?t=.
+        let img_ok = req.path == "/api/pb/shot" && req.param("t").is_some_and(|t| http::token_eq(t, &self.token))
+            // Peer delivery authenticates with the per-peer shared token inside hub.rs.
+            || (req.method == "POST" && req.path == "/api/hub/peers/receive");
+        if req.path.starts_with("/api/") && !img_ok && !req.header("x-zorganic-token").is_some_and(|t| http::token_eq(t, &self.token)) {
             return Response::error(403, "missing or bad token");
         }
         let body = || std::str::from_utf8(&req.body).ok().and_then(|t| json::parse(t).ok()).unwrap_or(Json::Null);
@@ -700,6 +724,19 @@ impl Server {
                 Response::asset(a.1, a.2)
             }
             ("GET", "/favicon.ico") | ("GET", "/favicon.svg") => Response::asset("image/svg+xml", FAVICON),
+            (m, p) if p.starts_with("/api/pb/") => {
+                let param = |k: &str| req.param(k).map(String::from);
+                let url = format!("http://127.0.0.1:{}", self.port);
+                let (code, ct, bytes) = crate::playbooks::route(m, p, &param, &body(), &url, Path::new(env!("CARGO_MANIFEST_DIR")));
+                let mut r = Response::bytes(ct, bytes);
+                r.status = code;
+                r
+            }
+            (m, p) if p.starts_with("/api/hub/") => {
+                let param = |k: &str| req.param(k).map(String::from);
+                let (code, text) = crate::hub::route(m, p, &param, &body());
+                if code == 200 { Response::json(text) } else { let mut r = Response::json(text); r.status = code; r }
+            }
             ("GET", "/api/state") => Response::json(self.state().to_pretty()),
             ("GET", "/api/overview") => Response::json(self.overview().to_pretty()),
             ("GET", "/api/node") => self.node(req),
@@ -1595,6 +1632,17 @@ impl Server {
     /// The native software renderer's current frame as raw RGBA. Each embed
     /// (`wid`) keeps its own framebuffer and may pin a native view (`view`,
     /// `tab`), so Files can show the Globe while Calendar shows the Team ring.
+    #[cfg(not(target_os = "macos"))]
+    fn scene_frame(&mut self, _req: &Request) -> Response {
+        Response::error(501, "native spatial views are macOS-only; the web views work everywhere")
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn scene_input(&mut self, _j: &Json) -> Response {
+        Response::error(501, "native spatial views are macOS-only")
+    }
+
+    #[cfg(target_os = "macos")]
     fn scene_frame(&mut self, req: &Request) -> Response {
         let p = |k: &str, d: f32| req.param(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
         let (w, h, s) = (p("w", 1200.0).clamp(160.0, 3000.0), p("h", 760.0).clamp(120.0, 2000.0), p("s", 1.0).clamp(1.0, 2.0));
@@ -1624,6 +1672,7 @@ impl Server {
         r
     }
 
+    #[cfg(target_os = "macos")]
     fn scene_input(&mut self, j: &Json) -> Response {
         let Some(Json::Arr(ops)) = j.get("ops") else { return Response::error(400, "ops[] required") };
         if ops.len() > 200 {
@@ -1684,11 +1733,11 @@ impl Server {
         for e in std::mem::take(&mut self.app.effects) {
             match e {
                 Effect::Copy(s) => copy = Json::Str(s),
-                Effect::Open(p) => crate::platform::macos::shell::open(&p),
-                Effect::Reveal(p) => crate::platform::macos::shell::reveal(&p),
-                Effect::Terminal(p) => crate::platform::macos::shell::terminal(&p),
+                Effect::Open(p) => crate::osshell::open(&p),
+                Effect::Reveal(p) => crate::osshell::reveal(&p),
+                Effect::Terminal(p) => crate::osshell::terminal(&p),
                 Effect::Launch(d, c) => {
-                    if let Err(err) = crate::platform::macos::shell::launch(&d, &c) {
+                    if let Err(err) = crate::osshell::launch(&d, &c) {
                         self.app.toast(format!("Launch failed: {err}"));
                     }
                 }

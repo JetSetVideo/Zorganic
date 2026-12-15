@@ -30,11 +30,14 @@ pub mod flow;
 pub mod fsindex;
 pub mod graph;
 pub mod http;
+pub mod hub;
 pub mod identity;
 pub mod json;
 pub mod mesh;
 pub mod missions;
 pub mod orders;
+pub mod osshell;
+pub mod playbooks;
 pub mod png;
 pub mod query;
 pub mod learn;
@@ -57,7 +60,6 @@ pub mod platform;
 pub mod render;
 #[cfg(target_os = "macos")]
 pub mod scene;
-#[cfg(target_os = "macos")]
 pub mod serve;
 
 /// Every Rust heap allocation in the process goes through this counter, so

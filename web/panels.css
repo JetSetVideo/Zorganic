@@ -1,0 +1,14 @@
+/* Collapsible panels (panels.js) */
+.pn-chev { all: unset; cursor: pointer; display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: 6px; border-radius: 4px; color: var(--fg3); font-size: 12px; vertical-align: middle; }
+.pn-chev:hover, .pn-chev:focus-visible { color: var(--fg); background: var(--card, rgba(255,255,255,.06)); outline: 1px solid var(--edge, rgba(255,255,255,.12)); }
+.panel.pn-collapsed { align-self: start; height: auto !important; min-height: 0 !important; contain: none !important; flex: 0 0 auto !important; }
+.panel.pn-collapsed > :not(:first-child) { display: none !important; }
+.panel.pn-collapsed > :first-child { margin-bottom: 0 !important; }
+.panel.pn-hidden { display: none !important; }
+.pn-menu { position: relative; margin-left: auto; }
+.pn-menu > summary { list-style: none; cursor: pointer; white-space: nowrap; }
+.pn-menu > summary::-webkit-details-marker { display: none; }
+.pn-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 260px; max-height: 60vh; overflow: auto; display: grid; gap: 4px; padding: 10px; border-radius: 10px; background: var(--bg2, #111827); border: 1px solid var(--edge, rgba(255,255,255,.12)); box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+.pn-item { display: flex; gap: 8px; align-items: center; padding: 3px 4px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.pn-item:hover { background: var(--card, rgba(255,255,255,.05)); }
+.pn-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

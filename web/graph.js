@@ -183,7 +183,7 @@
   // ───────────────────────────── rights ─────────────────────────────
   async function rights(host) {
     const m = await Z.api('/api/graph/matrix');
-    const short = (id) => { const n = Z.nameOf(id).replace('This Mac · ', ''); return n.length > 18 ? n.slice(0, 17) + '…' : n; };
+    const short = (id) => { const n = Z.nameOf(id).replace(/^This (Mac|PC \(Linux\)) · /, ''); return n.length > 18 ? n.slice(0, 17) + '…' : n; };
     const rows = m.actors.map((a, i) => [a, i]).filter(([, i]) => G.showEmpty || m.cells[i].some((c) => c !== '—'));
     const head = h('tr', { class: 'rhead' }, h('th', { class: 'corner', text: 'WHO ↓ · WHERE →' }), ...m.targets.map((t, j) => h('th', { class: 'vert', 'data-ci': j, title: `${Z.nameOf(t)} (${t})` }, Z.glyph(Z.kindOf(t), '', Z.hueOf(t), 10), h('span', { text: short(t) }))));
     const body = rows.map(([a, i]) => h('tr', {}, h('th', { class: 'rowh', 'data-ri': i }, Z.actor(a, { size: 16 })),

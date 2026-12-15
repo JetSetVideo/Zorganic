@@ -460,6 +460,11 @@ pub fn should_descend(name: &str, cat: Category) -> bool {
 pub fn discover_storages() -> Vec<(String, PathBuf, Category)> {
     let mut v = Vec::new();
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return v };
+    #[cfg(not(target_os = "macos"))]
+    {
+        return discover_linux(&home);
+    }
+    #[allow(unreachable_code)]
     v.push(("This Mac · Home".to_string(), home.clone(), Category::Storage));
     let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
     if icloud.is_dir() {
@@ -478,6 +483,40 @@ pub fn discover_storages() -> Vec<(String, PathBuf, Category)> {
             // The boot volume appears here as a symlink to "/": skip it.
             if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
                 v.push((e.file_name().to_string_lossy().into_owned(), e.path(), Category::Storage));
+            }
+        }
+    }
+    v
+}
+
+/// Linux storages: the user's Desktop (projects live there) and Home, cloud
+/// folders synced into Home (OneDrive, Google Drive, Dropbox, rclone mounts),
+/// and every real mounted drive (/mnt/*, /media/$USER/*, /run/media/$USER/*).
+#[cfg(not(target_os = "macos"))]
+fn discover_linux(home: &Path) -> Vec<(String, PathBuf, Category)> {
+    const CLOUD_DIRS: [(&str, &str); 6] = [("OneDrive", "OneDrive"), ("GoogleDrive", "Google Drive"), ("Google Drive", "Google Drive"), ("gdrive", "Google Drive"), ("Dropbox", "Dropbox"), ("pCloudDrive", "pCloud")];
+    let host = fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Ubuntu".into());
+    let mut v = Vec::new();
+    let desktop = home.join("Desktop");
+    if desktop.is_dir() {
+        v.push((format!("{host} · Desktop"), desktop, Category::Storage));
+    }
+    v.push((format!("{host} · Home"), home.to_path_buf(), Category::Storage));
+    for (dir, label) in CLOUD_DIRS {
+        let p = home.join(dir);
+        if p.is_dir() {
+            v.push((label.to_string(), p, Category::Cloud));
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_default();
+    for base in [PathBuf::from("/mnt"), PathBuf::from("/media").join(&user), PathBuf::from("/run/media").join(&user)] {
+        if let Ok(rd) = fs::read_dir(&base) {
+            for e in rd.flatten() {
+                let p = e.path();
+                // Only mount points with content (skip empty placeholder dirs).
+                if p.is_dir() && fs::read_dir(&p).map(|mut it| it.next().is_some()).unwrap_or(false) {
+                    v.push((format!("Drive · {}", e.file_name().to_string_lossy()), p, Category::Storage));
+                }
             }
         }
     }
@@ -703,7 +742,7 @@ pub(crate) mod tests {
     #[test]
     fn discovers_home_storage() {
         let s = discover_storages();
-        assert!(s.iter().any(|(n, _, _)| n.starts_with("This Mac")));
+        assert!(s.iter().any(|(n, _, _)| n.starts_with("This Mac") || n.ends_with("· Home")));
         assert_eq!(cloud_name("GoogleDrive-max@gmail.com"), "Google Drive · max@gmail.com");
     }
 }

@@ -61,4 +61,4 @@ The UI *shows* agents very well, but no agent ever *does* work. Every primary bu
 4. `main.rs`: gate the webview, headless and classic modes; plain `zorganic` serves on Linux.
 5. Gate `tests/gauntlet.rs` to macOS.
 
-Not compiled for Linux yet.
+**Done on 15 Dec 2026:** builds and runs on Ubuntu. See [../HUB_AND_DUO.md](../HUB_AND_DUO.md). Finding #8 (Ubuntu PC status) is now covered by Hub › Machines.

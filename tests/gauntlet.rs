@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 //! The Gauntlet — double-agent verification, automated.
 //!
 //! Agent-Tester-Automated: zero hot-path allocations in every view and

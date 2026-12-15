@@ -13,6 +13,81 @@
 'use strict';
 (() => {
   const { h } = Z;
+
+  // ───────────── owner-editable tables ─────────────
+  /** Category look: hue (OKLCH-ish HSL hue), chip label, 24×24 glyph path. */
+  const PALETTE = {
+    web:     { hue: 205, sat: 85, label: 'Website',  glyph: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm-9 9h18M12 3c2.6 2.6 3.6 5.6 3.6 9s-1 6.4-3.6 9c-2.6-2.6-3.6-5.6-3.6-9s1-6.4 3.6-9Z' },
+    game:    { hue: 275, sat: 80, label: 'Game',     glyph: 'M7 8h10a4 4 0 0 1 4 4v1.5a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.3A3 3 0 0 1 3 13.5V12a4 4 0 0 1 4-4Zm0 2.5v3M5.5 12h3M15.5 11.2v.1M17.8 13v.1' },
+    media:   { hue: 325, sat: 80, label: 'Media',    glyph: 'M4 9v6M8 6v12M12 3v18M16 7v10M20 10v4' },
+    trading: { hue: 150, sat: 70, label: 'Trading',  glyph: 'M3 17l5-5 4 3 8-9M15 6h5v5' },
+    film:    { hue: 32,  sat: 90, label: 'Film',     glyph: 'M4 6h16v12H4zM4 9.5h16M4 14.5h16M8 6v3.5M12 6v3.5M16 6v3.5M8 14.5V18M12 14.5V18M16 14.5V18' },
+    tool:    { hue: 185, sat: 75, label: 'Tool',     glyph: 'M14.5 4.5a4 4 0 0 0-5 5L4 15l2.5 2.5 2.5 2.5 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5 2.5-2.5Z' },
+    other:   { hue: 220, sat: 18, label: 'Project',  glyph: 'M4 7h6l2 2h8v9H4z' },
+  };
+  /** First matching rule wins; tested against "name · note · path · github". */
+  const CATEGORY_RULES = [
+    ['film',    /InternetProphet|LouisRobertPelletier|\bmovie\b|\bfilm\b(?! production)/i],
+    ['trading', /trader|strades|finance|trading|\bstock|crypto/i],
+    ['game',    /tcg|mytherrania|genemon|combatoperation|darkestlight|staticwars|\bgame\b|\brts\b|fighter|shooter|battler|dungeon|spider/i],
+    ['media',   /arstechnic|stemdeck|voicebox|comfyui|voxcpm|stable-diffusion|spooty|\baudio\b|\bvideo\b|avatar|vfx|\bnft\b|film production/i],
+    ['web',     /page_perso|website|next\.?js|nuxt/i],
+    ['tool',    /zorganic|cognee|chatdev|scrapper|datamanager|notion workspace|k0dx/i],
+  ];
+  /** Sizes (px) for dials and the carousel geometry. */
+  const SIZES = { dialFront: 100, dialSide: 64, thumb: 26, spread1: 300, spreadN: 96, depth: 70, tilt: 30, sideFade: 0.16 };
+
+  // ───────────── category: small pure functions ─────────────
+  /** Name, note, the last two path segments (never the home dir: it holds the user name) and the repo name (not the owner). */
+  const tailOf = (path, n = 2) => (path || '').split('/').filter(Boolean).slice(-n).join('/');
+  const haystack = (p) => [p.name, p.note, tailOf(p.path), tailOf(p.github, 1)].filter(Boolean).join(' · ');
+  const categoryOf = (p, rules = CATEGORY_RULES) => (rules.find(([, re]) => re.test(haystack(p))) || ['other'])[0];
+  const lookOf = (p, rules = CATEGORY_RULES, palette = PALETTE) => ({ id: categoryOf(p, rules), ...palette[categoryOf(p, rules)] });
+  const hsl = (look, l, a = 1) => `hsl(${look.hue} ${look.sat}% ${l}% / ${a})`;
+  const lookVars = (look) => ({ '--cat-h': String(look.hue), '--cat-s': `${look.sat}%` });
+  const uncommitted = (p) => { const m = /(\d+) uncommitted/.exec(p.note || ''); return m ? Number(m[1]) : 0; };
+  const filesSeen = (p) => { const m = /([\d,]+) file\(s\) seen/.exec(p.note || ''); return m ? Number(m[1].replace(/,/g, '')) : 0; };
+  const describe = (p) => (/uncommitted|file\(s\) seen/.test(p.note || '') ? '' : p.note || '');
+  const lastOf = (acts, source) => acts.find((a) => a.source === source) || null;
+  let gradSeq = 0;
+
+  /**
+   * projectIcon(name, look, size) → <svg:g>: radial-gradient disc, linear sheen,
+   * a crisp 1.5px ring in the category hue, monogram (or glyph when tiny).
+   */
+  function projectIcon(name, look, size, at = { x: 0, y: 0 }) {
+    const id = `pi${++gradSeq}`, c = size / 2, r = c - 1;
+    const tiny = size < 22;
+    const g = h('svg:g', { class: 'pi', transform: `translate(${at.x} ${at.y})` });
+    g.append(h('svg:defs', null,
+      h('svg:radialGradient', { id: `${id}r`, cx: '35%', cy: '28%', r: '80%' },
+        h('svg:stop', { offset: '0', 'stop-color': hsl(look, 72) }),
+        h('svg:stop', { offset: '.55', 'stop-color': hsl(look, 38) }),
+        h('svg:stop', { offset: '1', 'stop-color': hsl(look, 14) })),
+      h('svg:linearGradient', { id: `${id}l`, x1: '0', y1: '0', x2: '0', y2: '1' },
+        h('svg:stop', { offset: '0', 'stop-color': '#fff', 'stop-opacity': '.32' }),
+        h('svg:stop', { offset: '.5', 'stop-color': '#fff', 'stop-opacity': '0' }))));
+    g.append(h('svg:circle', { cx: c, cy: c, r, fill: `url(#${id}r)` }));
+    g.append(h('svg:ellipse', { cx: c, cy: c * 0.62, rx: r * 0.78, ry: r * 0.5, fill: `url(#${id}l)` }));
+    g.append(h('svg:circle', { class: 'pi-ring', cx: c, cy: c, r: r - 0.25, fill: 'none', stroke: hsl(look, 70), 'stroke-width': 1.5 }));
+    if (tiny) {
+      const k = size / 24 * 0.62;
+      g.append(h('svg:path', { d: look.glyph, fill: 'none', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: `translate(${c - 12 * k} ${c - 12 * k}) scale(${k})` }));
+    } else {
+      g.append(h('svg:text', { x: c, y: c, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'pi-mono', 'font-size': (size * 0.36).toFixed(1), fill: '#fff' }, Z.monogram(name)));
+      const b = size * 0.34, k = b / 24 * 0.7, bx = size - b * 0.82, by = size - b * 0.82;
+      g.append(h('svg:circle', { cx: bx, cy: by, r: b / 2, fill: hsl(look, 16), stroke: hsl(look, 70), 'stroke-width': 1.25 }));
+      g.append(h('svg:path', { d: look.glyph, fill: 'none', stroke: hsl(look, 82), 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: `translate(${bx - 12 * k} ${by - 12 * k}) scale(${k})` }));
+    }
+    return g;
+  }
+
+  /** Card x-offset / depth / tilt for slot offset o (pure). */
+  const cardPose = (o, sz = SIZES) => {
+    const a = Math.abs(o);
+    const x = Math.sign(o) * (Math.min(a, 1) * sz.spread1 + Math.max(0, a - 1) * sz.spreadN);
+    return `translate(-50%, -50%) translateX(${x.toFixed(1)}px) translateZ(${(-a * sz.depth).toFixed(1)}px) rotateY(${(-Math.max(-1, Math.min(1, o)) * sz.tilt).toFixed(1)}deg)`;
+  };
   const S = Z.Sources = { data: null, byKey: new Map(), acts: new Map(), subs: new Set(), timer: 0, fast: 0 };
   const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -75,8 +150,10 @@
     const max = Math.max(1, ...hist);
     const live = opts.live != null ? opts.live : !!(S.liveOf(p) || {}).live;
     const dirty = opts.dirty != null ? opts.dirty : /uncommitted/.test(p.note || '');
+    const look = opts.look || lookOf(p);
     const svg = h('svg:svg', { class: 'pdial' + (live ? ' live' : '') + (opts.animate && !reduce() ? ' drawing' : ''), width: s, height: s, viewBox: `0 0 ${s} ${s}`, role: 'img',
       'aria-label': `${p.name}: activity by hour over 30 days${live ? ', running now' : ''}${dirty ? ', uncommitted changes' : ''}` });
+    for (const [k, v] of Object.entries(lookVars(look))) svg.style.setProperty(k, v);
     // track
     svg.append(h('svg:circle', { class: 'pd-track', cx: c, cy: c, r: R, 'stroke-width': w }));
     // 24 hour segments
@@ -99,8 +176,7 @@
     if (s >= 56) for (let q = 0; q < 4; q++) { const [x0, y0] = pt(c, R + w / 2 + 0.5, q * TAU / 4), [x1, y1] = pt(c, R - w / 2 - 0.5, q * TAU / 4); svg.append(h('svg:line', { class: 'pd-tick', x1: x0, y1: y0, x2: x1, y2: y1 })); }
     // centre icon
     const inner = Math.max(12, Math.round(2 * (r2 - 3)));
-    const icon = Z.glyph('default', Z.monogram(p.name), Z.hueOf(p.key), inner, { x: (s - inner) / 2, y: (s - inner) / 2, class: 'glyph pd-icon' });
-    svg.append(icon);
+    svg.append(projectIcon(p.name, look, inner, { x: (s - inner) / 2, y: (s - inner) / 2 }));
     // the hand: a short needle across the ring, rotated around the centre
     const hand = h('svg:g', { class: 'pd-hand' }, h('svg:line', { x1: c, y1: c - r2 + 1, x2: c, y2: 1 }), h('svg:circle', { cx: c, cy: 1.5 + w / 2, r: Math.max(1.6, w * 0.38) }));
     const setHand = () => { hand.style.transform = `rotate(${(hourAngle() * 180 / Math.PI).toFixed(2)}deg)`; };
@@ -113,12 +189,38 @@
     return svg;
   };
   // every dial's hand follows the clock
+  Z.projectLook = (p) => lookOf(p);
   setInterval(() => { for (const d of document.querySelectorAll('.pdial')) if (d.tick) d.tick(); }, 60e3);
 
   // ───────────── helpers ─────────────
-  const ORIGIN = { local: 'This Mac', volume: 'Drive', github: 'GitHub', gdrive: 'Google Drive', onedrive: 'OneDrive', icloud: 'iCloud', dropbox: 'Dropbox', notion: 'Notion' };
+  const ORIGIN = { local: /Mac/.test(navigator.platform) ? 'This Mac' : 'This PC', volume: 'Drive', github: 'GitHub', gdrive: 'Google Drive', onedrive: 'OneDrive', icloud: 'iCloud', dropbox: 'Dropbox', notion: 'Notion' };
   const KIND = { code: ['local', 'volume', 'github'], files: ['gdrive', 'onedrive', 'icloud', 'dropbox'], notion: ['notion'] };
   const agoOr = (t, none) => (t ? Z.ago(t) : none);
+
+  const fact = (label, value, cls = '') => (value ? h('div', { class: 'pc-fact ' + cls }, h('span', { class: 'pc-fk', text: label }), h('span', { class: 'pc-fv', text: value, title: value })) : null);
+  const fmtCount = (n) => n.toLocaleString();
+
+  /** Front-card body: facts grid, recent activity, actions (pure → nodes). */
+  function frontDetail(p, lv, acts, hist) {
+    const dirty = uncommitted(p), files = filesSeen(p), bz = S.busiest(hist);
+    const commit = lastOf(acts, 'git'), push = p.github || p.origin === 'github' ? lastOf(acts, 'github') : null;
+    const status = [
+      lv.run ? h('span', { class: 'st st-running', text: `run #${lv.run.id} running` }) : lv.proc ? h('span', { class: 'st st-running', text: `dev server :${lv.proc.port || '…'}` }) : null,
+      dirty ? h('span', { class: 'st st-warn', text: `${fmtCount(dirty)} uncommitted` }) : null,
+    ].filter(Boolean);
+    const grid = h('div', { class: 'pc-facts-grid small' },
+      fact('Path', (p.path ? Z.place(p.path) : p.github || p.url || '') + (p.branch ? `  ⎇ ${p.branch}` : ''), 'mono wide'),
+      fact('Commit', commit ? `${Z.ago(commit.t)} — ${commit.title}` : '', 'wide'),
+      fact('Push', push ? Z.ago(push.t) : p.origin === 'github' && p.last ? Z.ago(p.last) : ''),
+      fact('Size', files ? `${fmtCount(files)} files` : ''),
+      fact('30 d', `${p.events_30d || 0} changes${bz ? ` · ${bz}` : ''}`));
+    const actions = [];
+    if (lv.gp) actions.push(h('button', { class: 'chip pc-act-main', type: 'button', text: 'Verify', title: `run the build/test pipeline on ${p.name}`, onclick: (e) => { e.stopPropagation(); Z.verify(lv.gp.id); } }));
+    if (lv.gp && (lv.gp.props.tasks || []).includes('dev')) actions.push(h('button', { class: 'chip', type: 'button', text: 'Studio', title: `open ${p.name}'s dev preview in Studio`, onclick: (e) => { e.stopPropagation(); Z.go('studio'); } }));
+    if (p.url) actions.push(h('a', { class: 'chip', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: p.url, text: (p.origin === 'notion' ? 'Notion' : /github/.test(p.url) ? 'GitHub' : 'Open') + ' ↗', onclick: (e) => e.stopPropagation() }));
+    actions.push(h('button', { class: 'chip', type: 'button', text: 'Plan', title: `plan work on ${p.name} in Calendar`, onclick: (e) => { e.stopPropagation(); Z.go('calendar'); } }));
+    return [grid, h('div', { class: 'pc-actions' }, ...status, h('span', { class: 'grow' }), ...actions)];
+  }
 
   // ───────────── the carousel ─────────────
   /**
@@ -187,16 +289,20 @@
       this.stage.replaceChildren(...this.cards);
       this.strip.replaceChildren(...this.items.map((p, k) => {
         const b = h('button', { class: 'pc-thumb', type: 'button', role: 'tab', 'aria-label': p.name, title: `${p.name} · ${ORIGIN[p.origin] || p.origin} · ${agoOr(p.last, 'no activity')}`, onclick: () => this.go(k) });
-        b.append(Z.projectDial(p, { size: 24 }));
+        b.append(Z.projectDial(p, { size: SIZES.thumb }));
+        for (const [n, v] of Object.entries(lookVars(lookOf(p)))) b.style.setProperty(n, v);
         return b;
       }));
       this.layout(true);
     }
 
     card(p, k) {
-      const el = h('div', { class: 'pc-card', 'data-k': String(k), role: 'group', 'aria-roledescription': 'slide', 'aria-label': p.name });
+      const look = lookOf(p);
+      const el = h('div', { class: `pc-card cat-${look.id}`, 'data-k': String(k), role: 'group', 'aria-roledescription': 'slide', 'aria-label': `${p.name} · ${look.label}` });
+      for (const [n, v] of Object.entries(lookVars(look))) el.style.setProperty(n, v);
       el.addEventListener('click', (e) => { if (this.dragMoved) return; if (k !== this.i) { e.preventDefault(); this.go(k); } });
-      el.append(h('div', { class: 'pc-dial' }), h('div', { class: 'pc-name', text: p.name }), h('div', { class: 'pc-sub muted small', title: p.path || p.url || '', text: `${ORIGIN[p.origin] || p.origin} · ${agoOr(p.last, 'quiet')}` }), h('div', { class: 'pc-detail' }));
+      const chip = h('span', { class: 'pc-cat' }, h('svg:svg', { viewBox: '0 0 24 24', width: 11, height: 11, 'aria-hidden': 'true' }, h('svg:path', { d: look.glyph })), look.label);
+      el.append(h('div', { class: 'pc-dial' }), h('div', { class: 'pc-head' }, chip, h('span', { class: 'pc-origin', text: ORIGIN[p.origin] || p.origin })), h('div', { class: 'pc-name', text: p.name }), h('div', { class: 'pc-sub small', title: [describe(p), p.path || p.url].filter(Boolean).join('\n'), text: [describe(p), agoOr(p.last, 'quiet')].filter(Boolean).join(' · ') }), h('div', { class: 'pc-detail' }));
       return el;
     }
 
@@ -204,29 +310,10 @@
     dress(el, p, front) {
       const dialHost = el.querySelector('.pc-dial');
       const want = front ? 'big' : 'small';
-      if (dialHost.dataset.v !== want) { dialHost.dataset.v = want; dialHost.replaceChildren(Z.projectDial(p, { size: front ? 104 : 76, animate: front })); }
+      if (dialHost.dataset.v !== want) { dialHost.dataset.v = want; dialHost.replaceChildren(Z.projectDial(p, { size: front ? SIZES.dialFront : SIZES.dialSide, animate: front })); }
       const det = el.querySelector('.pc-detail');
       if (!front) { det.replaceChildren(); return; }
-      const { hist } = S.hours(p.key);
-      const lv = S.liveOf(p) || {};
-      const facts = [
-        lv.run ? h('span', { class: 'st st-running', text: `run #${lv.run.id} running` }) : lv.proc ? h('span', { class: 'st st-running', text: `dev server :${lv.proc.port || '…'}` }) : null,
-        /uncommitted/.test(p.note) ? h('span', { class: 'st st-warn', text: p.note }) : null,
-      ].filter(Boolean);
-      const bz = S.busiest(hist);
-      const acts = (S.acts.get(p.key) || []).slice(0, 2);
-      const actions = [];
-      if (lv.gp) actions.push(h('button', { class: 'chip', type: 'button', text: 'Verify', title: `run the build/test pipeline on ${p.name}`, onclick: (e) => { e.stopPropagation(); Z.verify(lv.gp.id); } }));
-      if (lv.gp && (lv.gp.props.tasks || []).includes('dev')) actions.push(h('button', { class: 'chip', type: 'button', text: 'Studio', title: `open ${p.name}'s dev preview in Studio`, onclick: (e) => { e.stopPropagation(); Z.go('studio'); } }));
-      if (p.url) actions.push(h('a', { class: 'chip', href: p.url, target: '_blank', rel: 'noopener noreferrer', title: p.url, text: 'GitHub ↗', onclick: (e) => e.stopPropagation() }));
-      actions.push(h('button', { class: 'chip', type: 'button', text: 'Plan', title: `plan work on ${p.name} in Calendar`, onclick: (e) => { e.stopPropagation(); Z.go('calendar'); } }));
-      det.replaceChildren(
-        facts.length ? h('div', { class: 'pc-facts' }, ...facts) : null,
-        h('div', { class: 'pc-meta small' },
-          p.path ? h('div', { class: 'mono pc-path', title: p.path, text: Z.place(p.path) + (p.branch ? ` · ${p.branch}` : '') }) : null,
-          h('div', { class: 'muted pc-path', text: [`${p.events_30d || 0} changes in 30 d`, bz ? `busiest ${bz}` : null].filter(Boolean).join(' · ') })),
-        acts.length ? h('ul', { class: 'pc-acts small' }, ...acts.map((a) => h('li', { title: `${a.source} · ${a.who || ''}` }, h('span', { class: 'mono muted', text: Z.ago(a.t) }), ' ', a.title))) : null,
-        h('div', { class: 'pc-actions' }, ...actions));
+      det.replaceChildren(...frontDetail(p, S.liveOf(p) || {}, S.acts.get(p.key) || [], S.hours(p.key).hist));
       // crossfade the detail in (the front changed): purpose = preventing a jarring swap
       if (!reduce() && det.animate) det.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
     }
@@ -238,8 +325,8 @@
       this.cards.forEach((el, k) => {
         const o = k - f, a = Math.abs(o);
         const hidden = a > 3.6;
-        el.style.transform = `translate(-50%, -50%) translateX(${(Math.sign(o) * (Math.min(a, 1) * 262 + Math.max(0, a - 1) * 112)).toFixed(1)}px) translateZ(${(-a * 70).toFixed(1)}px) rotateY(${(-Math.max(-1, Math.min(1, o)) * 32).toFixed(1)}deg)`;
-        el.style.opacity = hidden ? '0' : String(Math.max(0, 1 - a * 0.2));
+        el.style.transform = cardPose(o);
+        el.style.opacity = hidden ? '0' : String(Math.max(0, 1 - a * SIZES.sideFade));
         el.style.zIndex = String(100 - Math.round(a * 10));
         el.style.visibility = a > 4.6 ? 'hidden' : '';
         el.style.pointerEvents = hidden ? 'none' : '';
@@ -284,7 +371,8 @@
       // drag: the carousel follows the pointer, then settles with the flick's velocity
       this.stage.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || e.target.closest('a, button')) return;
-        this.drag = { x: e.clientX, t: performance.now(), lastX: e.clientX, lastT: performance.now(), v: 0, from: this.i };
+        const hit = e.target.closest('.pc-card');
+        this.drag = { card: hit ? Number(hit.dataset.k) : -1, x: e.clientX, t: performance.now(), lastX: e.clientX, lastT: performance.now(), v: 0, from: this.i };
         this.dragMoved = false;
         this.stage.setPointerCapture(e.pointerId);
       });
@@ -302,6 +390,9 @@
       const end = () => {
         const d = this.drag; if (!d) return;
         this.drag = null;
+        // a click (no drag) on a side card: bring that card to the centre
+        if (!this.dragMoved && d.card >= 0 && d.card !== this.i) { this.go(d.card); setTimeout(() => { this.dragMoved = false; }, 0); return; }
+        if (!this.dragMoved) { this.layout(false); return; }
         const dx = d.lastX - d.x;
         const flick = Math.abs(d.v) > 0.45 ? -Math.sign(d.v) : 0; // px/ms
         const k = Math.round(d.from - dx / 150) + (Math.round(d.from - dx / 150) === d.from ? flick : 0);

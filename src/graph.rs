@@ -697,7 +697,9 @@ pub fn seed(inp: &SeedInputs) -> Graph {
     let user_name = if inp.full_name.trim().is_empty() { inp.login.clone() } else { inp.full_name.clone() };
     put(&mut g, Entity::new(Kind::User, &inp.login, &user_name, Prov::Detected).with("login", Json::str(&inp.login)).with("role", Json::str("owner")).status("active"));
 
-    let mut dev = Entity::new(Kind::Device, "this-mac", &format!("This Mac · {}", inp.host_name), Prov::Detected).status("online");
+    // Same entity id on every OS (graph links depend on it); the label names the real machine.
+    let machine = if cfg!(target_os = "macos") { "This Mac" } else { "This PC (Linux)" };
+    let mut dev = Entity::new(Kind::Device, "this-mac", &format!("{machine} · {}", inp.host_name), Prov::Detected).status("online");
     for (k, v) in &inp.host_rows {
         dev.set(&slugify(k).replace('-', "_"), Json::str(v));
     }

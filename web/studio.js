@@ -75,11 +75,15 @@
         const ps = await Z.api('/api/procs'); const p = ps.find((x) => x.project === T.project && x.status === 'running');
         renderLog(ps.find((x) => x.project === T.project));
         if (!p) { Z.status('dev server exited — see the log', 'warn'); break; }
-        if (p.port) { try { await Z.api('/api/preview', { port: p.port, project: T.project }); reloadPreview(); Z.status(`previewing :${p.port}`, 'ok'); break; } catch (e) { /* not listening yet */ } }
+        if (p.port) { try { await Z.api('/api/preview', { port: p.port, project: T.project }); reloadPreview(); openExternal(p.port); Z.status(`previewing :${p.port} — also opened in your browser`, 'ok'); break; } catch (e) { /* not listening yet */ } }
       }
     } catch (e) { Z.status(e.message, 'warn'); }
     await paintTop();
   }
+  // Open the running dev server in the system browser too (xdg-open / open via the core).
+  const EXTERNAL_HOST = 'http://127.0.0.1:';
+  function openExternal(port, host = EXTERNAL_HOST) { return Z.api('/api/hub/open', { path: host + port }).catch((e) => Z.status('browser: ' + e.message, 'warn')); }
+  Z.studioOpenExternal = openExternal;
   async function attach(port) {
     try { await Z.api('/api/preview', { port: Number(port), project: T.project }); reloadPreview(); Z.status(`previewing :${port}`, 'ok'); } catch (e) { Z.status(e.message, 'warn'); }
     await paintTop();
@@ -112,6 +116,7 @@
         : h('button', { class: 'btn primary', disabled: !(p.props.tasks || []).includes('dev') || p.dev_port_open || null, title: (p.props.tasks || []).includes('dev') ? `deno task dev in ${p.props.path}` : 'this project has no dev task', text: '▶ Start dev', onclick: startDev }),
       h('span', { class: 'wl', text: 'OR ATTACH' }), port, h('button', { class: 'btn', text: 'Attach', title: 'preview a server that is already running', onclick: () => attach(port.value) }),
       p.dev_port_open ? h('span', { class: 'chip ok-text', text: `:${p.dev_port} is up` }) : null,
+      (running && running.port) || p.dev_port_open ? h('button', { class: 'btn', text: '↗ Open in browser', title: 'open the dev server in your system browser', onclick: () => openExternal((running && running.port) || p.dev_port) }) : null,
       h('button', { class: 'btn', text: '✓ Verify', title: 'the swarm checks this project step by step', onclick: () => Z.verify(T.project) }));
     renderLog(running || (p.procs || [])[0]);
   }

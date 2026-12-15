@@ -4,17 +4,18 @@
 .pdial { display: block; overflow: visible; color: var(--fg); flex: none; }
 .pd-track { fill: none; stroke: var(--well); }
 .pd-seg { fill: none; stroke: var(--line); stroke-linecap: butt; transition: opacity 220ms var(--ease-out), stroke 220ms ease; }
-.pd-seg.on { stroke: var(--fg); }
+.pd-seg.on { stroke: hsl(var(--cat-h, 220) var(--cat-s, 20%) 66%); }
 /* draw-in: segments start transparent, then fade to their value (stagger via transition-delay) */
 .pdial.drawing .pd-seg.on { opacity: 0 !important; }
-.pd-today { fill: none; stroke: var(--fg2); stroke-width: 2; stroke-linecap: round; }
+.pd-today { fill: none; stroke: hsl(var(--cat-h, 220) var(--cat-s, 20%) 80%); stroke-width: 2; stroke-linecap: round; }
 .pd-tick { stroke: var(--fg3); stroke-width: 1; opacity: .7; }
 .pd-hand { transform-origin: 50% 50%; transform-box: view-box; transition: transform 700ms var(--ease-in-out); }
 .pd-hand line { stroke: var(--fg2); stroke-width: 1.3; stroke-linecap: round; }
 .pd-hand circle { fill: var(--fg); stroke: var(--plane); stroke-width: 1; }
 .pd-live { fill: none; stroke: var(--cyan); stroke-width: 1.6; stroke-dasharray: 7 5; transform-origin: 50% 50%; transform-box: view-box; animation: spin 5s linear infinite; }
 .pd-dirty { fill: var(--amber); stroke: var(--plane); stroke-width: 1.5; }
-.pd-icon text { pointer-events: none; }
+.pi text { pointer-events: none; }
+.pi-mono { font-weight: 750; letter-spacing: -.02em; font-family: var(--font, system-ui); paint-order: stroke; stroke: rgb(0 0 0 / .25); stroke-width: .6px; }
 
 /* ── carousel ── */
 .projects-panel { overflow: hidden; }
@@ -24,58 +25,88 @@
 .pc-bar { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .pc-filters { display: flex; gap: 4px; flex-wrap: wrap; }
 .pc-nav { min-width: 30px; font-size: 15px; line-height: 1; }
-.pc-stage { position: relative; min-height: 196px; perspective: 1100px; perspective-origin: 50% 40%; overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; }
+.pc-stage { position: relative; min-height: 236px; perspective: 1100px; perspective-origin: 50% 40%; overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; }
 .pc-stage:active { cursor: grabbing; }
 .pc-card {
-  position: absolute; left: 50%; top: 50%; width: 172px; box-sizing: border-box;
-  display: grid; justify-items: center; gap: 3px; padding: var(--s2) var(--s2) var(--s3);
-  border-radius: var(--r3); background: var(--card); border: 1px solid var(--line);
-  box-shadow: inset 0 1px 0 var(--hi), 0 4px 12px var(--sh-dark);
+  --c-line: hsl(var(--cat-h) var(--cat-s) 62% / .85);
+  --c-soft: hsl(var(--cat-h) var(--cat-s) 55% / .16);
+  position: absolute; left: 50%; top: 50%; width: 176px; box-sizing: border-box;
+  display: grid; justify-items: center; gap: 4px; padding: 10px var(--s2) 12px;
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 80% at 50% 0%, hsl(var(--cat-h) var(--cat-s) 50% / .22), transparent 62%),
+    radial-gradient(90% 60% at 100% 100%, hsl(var(--cat-h) var(--cat-s) 40% / .10), transparent 70%),
+    var(--card);
+  border: 1.5px solid hsl(var(--cat-h) var(--cat-s) 60% / .45);
+  box-shadow: inset 0 1px 0 hsl(var(--cat-h) 80% 85% / .10), 0 6px 18px var(--sh-dark);
   transform-style: preserve-3d; backface-visibility: hidden; will-change: transform;
-  /* moving on screen, interruptible by the next click/scroll: a transition, iOS drawer curve */
-  transition: transform var(--d-move) var(--ease-drawer), opacity var(--d-move) var(--ease-drawer), box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease;
+  transition: transform var(--d-move) var(--ease-drawer), opacity var(--d-move) var(--ease-drawer), box-shadow 200ms ease, border-color 200ms ease, filter 200ms ease;
 }
 .pc.instant .pc-card { transition: none; }
-.pc-card:not(.front) { cursor: pointer; }
+.pc-card:not(.front) { cursor: pointer; filter: saturate(.75) brightness(.86); }
 @media (hover: hover) and (pointer: fine) {
-  .pc-card:not(.front):hover { border-color: var(--fg3); background-color: var(--card-hi); }
+  .pc-card:not(.front):hover { border-color: var(--c-line); filter: none; }
 }
-.pc-card.front { width: 400px; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto 1fr; column-gap: var(--s3); justify-items: stretch; align-items: start; text-align: left; padding: var(--s3) var(--s3) var(--s3) var(--s2); border-color: var(--line2); background-color: var(--card-hi); box-shadow: inset 0 1px 0 var(--hi), 0 14px 32px var(--sh-dark); cursor: default; }
-.pc-dial { display: grid; place-items: center; min-height: 80px; }
-.pc-card.front .pc-dial { min-height: 0; grid-row: 1 / span 3; align-self: center; }
-.pc-card.front .pc-name, .pc-card.front .pc-sub, .pc-card.front .pc-meta { text-align: left; }
-.pc-card.front .pc-facts, .pc-card.front .pc-actions { justify-content: flex-start; }
-.pc-name { font-weight: 650; text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pc-card.front .pc-name { font-size: var(--fs-l); }
-.pc-sub { text-align: center; white-space: nowrap; }
-.pc-detail { display: grid; gap: 6px; width: 100%; justify-items: stretch; }
+.pc-card.front {
+  width: 444px; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; column-gap: var(--s3); row-gap: 3px;
+  justify-items: stretch; align-items: start; text-align: left; padding: 12px 14px;
+  border-color: var(--c-line);
+  background:
+    radial-gradient(70% 120% at 0% 0%, hsl(var(--cat-h) var(--cat-s) 52% / .30), transparent 60%),
+    radial-gradient(60% 90% at 100% 100%, hsl(var(--cat-h) var(--cat-s) 40% / .14), transparent 70%),
+    var(--card-hi);
+  box-shadow: inset 0 1px 0 hsl(var(--cat-h) 80% 85% / .16), 0 0 0 4px hsl(var(--cat-h) var(--cat-s) 55% / .07), 0 18px 40px var(--sh-dark), 0 6px 30px hsl(var(--cat-h) var(--cat-s) 45% / .18);
+  cursor: default;
+}
+.pc-dial { display: grid; place-items: center; min-height: 72px; }
+.pc-card.front .pc-dial { min-height: 0; grid-row: 1 / span 4; align-self: center; }
+.pc-head { display: flex; gap: 6px; align-items: center; justify-content: center; }
+.pc-card.front .pc-head { justify-content: flex-start; }
+.pc-cat {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px 1px 5px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase;
+  color: hsl(var(--cat-h) var(--cat-s) 80%); background: var(--c-soft); border: 1px solid hsl(var(--cat-h) var(--cat-s) 60% / .45);
+}
+.pc-cat svg { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.pc-origin { font-size: 10.5px; color: var(--fg3); letter-spacing: .02em; }
+.pc-name { font-weight: 680; text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
+.pc-card.front .pc-name { font-size: var(--fs-l); text-align: left; }
+.pc-sub { text-align: center; color: var(--fg2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-card:not(.front) .pc-sub { color: var(--fg3); }
+.pc-card.front .pc-sub { text-align: left; }
+.pc-detail { display: grid; gap: 6px; width: 100%; justify-items: stretch; margin-top: 3px; }
 .pc-detail:empty { display: none; }
-.pc-facts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
-.pc-meta { display: grid; gap: 2px; text-align: center; }
+.pc-facts { display: flex; gap: 4px; flex-wrap: wrap; }
+.pc-facts-grid { display: grid; grid-template-columns: 1fr; gap: 2px; padding: 5px 9px; border-radius: 10px; background: rgb(0 0 0 / .16); border: 1px solid hsl(var(--cat-h) var(--cat-s) 60% / .16); }
+.pc-fact { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 6px; min-width: 0; align-items: baseline; }
+.pc-fact.wide { grid-column: 1 / -1; }
+.pc-fk { color: var(--fg3); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
+.pc-fv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
 .pc-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
-.pc-acts { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.pc-acts li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pc-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
+.pc-actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.pc-actions .grow { flex: 1; }
+.pc-actions .chip, .pc-actions .st { font-size: 11.5px; }
+.pc-act-main { border-color: var(--c-line) !important; color: hsl(var(--cat-h) var(--cat-s) 82%) !important; }
 a.chip { text-decoration: none; }
 
 .pc-strip { display: flex; gap: 4px; overflow-x: auto; padding: 2px 2px 4px; scrollbar-width: thin; }
 .pc-thumb {
-  flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%;
+  flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%;
   background: transparent; border: 1px solid transparent; cursor: pointer; opacity: .7;
   transition: opacity 160ms ease, border-color 160ms ease, background-color 160ms ease, transform 140ms var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) { .pc-thumb:hover { opacity: 1; background: var(--hover); } }
 .pc-thumb:active { transform: scale(.94); }
-.pc-thumb[aria-selected="true"] { opacity: 1; border-color: var(--fg2); background: var(--sel); }
+.pc-thumb[aria-selected="true"] { opacity: 1; border-color: hsl(var(--cat-h, 220) var(--cat-s, 20%) 62%); background: hsl(var(--cat-h, 220) var(--cat-s, 20%) 50% / .14); }
 .pc-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* Control room row 2: carousel (left) + feed (right) */
 .control { grid-template-rows: auto minmax(300px, 1fr) minmax(150px, 22%); }
 .projects-panel { --pad: var(--s3); }
 .projects-panel .panel-head .pc-bar { flex: 1 1 auto; justify-content: flex-end; }
-.pc-card.front .pc-detail { gap: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   .pd-live { animation: none; }
   .pc-card { transition: opacity 120ms ease; }
+  .pd-hand { transition: none; }
 }

@@ -1,0 +1,73 @@
+/* Files view: Rows tree + sunburst. Kind colours mirror KINDS in views.js. */
+:root {
+  --fk-folder: #E0A93A; --fk-video: #DC5C80; --fk-image: #5DB56A; --fk-code: #5B8DE6;
+  --fk-doc: #9473DD; --fk-audio: #3BBDB9; --fk-archive: #DD8550; --fk-other: #9AA3B0;
+  --fr-indent: 18px;
+}
+
+/* Rows mode spans the whole width; the side tree would only repeat it. */
+.split.files-wide { grid-template-columns: minmax(0, 1fr); }
+.split.files-wide .files-side { display: none; }
+
+.frows { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
+.fr-head, .fr-row {
+  display: grid; align-items: center; column-gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, 22%) 52px 84px 96px 84px;
+}
+.fr-head {
+  padding: 6px 12px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--fg3); border-bottom: 1px solid var(--line2);
+}
+.fr-head .r, .fr-pc, .fr-sz, .fr-ct, .fr-mt { text-align: right; }
+.fr-body { overflow: auto; flex: 1; min-height: 0; padding: 4px 0; outline: none; }
+.fr-body:focus-visible .fr-row.focus { box-shadow: inset 0 0 0 1px var(--fg3); }
+.fr-row {
+  position: relative; padding: 0 12px; height: 32px; cursor: default;
+  border-radius: var(--r1); transition: background-color .1s;
+}
+.fr-row:hover { background: var(--hover); }
+.fr-row.focus { background: var(--sel); }
+.fr-row.others { opacity: .6; }
+.fr-name { display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%; }
+/* Indentation guides: one hairline per ancestor level. */
+.fr-ind {
+  flex: none; align-self: stretch;
+  background: repeating-linear-gradient(to right, transparent 0 8px, var(--line2) 8px 9px, transparent 9px var(--fr-indent));
+}
+.fr-caret {
+  flex: none; width: 20px; height: 20px; border: 0; padding: 0; border-radius: 4px;
+  background: transparent; color: var(--fg3); font-size: 11px; cursor: pointer; line-height: 20px;
+}
+.fr-caret:empty { cursor: default; }
+.fr-caret:not(:empty):hover { background: var(--line2); color: var(--fg); }
+.fr-ic { flex: none; width: 20px; text-align: center; font-size: 15px; }
+.fr-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.fr-row[aria-expanded="true"] .fr-nm { font-weight: 650; }
+.fr-track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.fr-bar { display: block; height: 100%; border-radius: 3px; min-width: 2px; }
+.fr-pc, .fr-sz, .fr-ct, .fr-mt { font-family: var(--mono); font-size: 12px; color: var(--fg2); white-space: nowrap; }
+.fr-sz { color: var(--fg); }
+.fr-mt, .fr-ct { color: var(--fg3); }
+.k-folder { background: var(--fk-folder); } .k-video { background: var(--fk-video); } .k-image { background: var(--fk-image); }
+.k-code { background: var(--fk-code); } .k-doc { background: var(--fk-doc); } .k-audio { background: var(--fk-audio); }
+.k-archive { background: var(--fk-archive); } .k-other { background: var(--fk-other); }
+
+/* Sunburst */
+.sun-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+.sun-wrap .sun { width: 100%; max-width: 620px; max-height: calc(100% - 40px); }
+.sun .arc { cursor: pointer; stroke: var(--plane); stroke-width: 1; stroke-linejoin: round; transition: opacity .15s, filter .15s; }
+.sun .arc.others { opacity: .45; cursor: default; }
+.sun.hl .arc:not(.on) { opacity: .22; filter: saturate(.3); }
+.sun.hl .arc.on { filter: brightness(1.08) saturate(1.1); }
+.sun .arc:hover { stroke: var(--fg); stroke-width: 1.5; }
+.sun text { fill: #1b1d22; font-size: 11px; font-weight: 600; pointer-events: none; }
+.sun text.l2 { font-weight: 500; fill: #22252b; }
+.sun text.big { fill: var(--fg); font-size: 15px; font-weight: 700; }
+.sun text.sub { fill: var(--fg2); font-size: 12px; font-family: var(--mono); font-weight: 500; }
+.sun text.up { fill: var(--fg3); font-size: 11px; font-weight: 500; }
+.sun .center { fill: var(--well); stroke: var(--line2); }
+.sun .center.can-up { cursor: pointer; }
+.sun .center.can-up:hover { stroke: var(--fg3); stroke-width: 2; }
+.sun-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; font-size: 12px; color: var(--fg2); }
+.sun-legend .sun-lg { display: inline-flex; align-items: center; gap: 6px; }
+.sun-legend .sw { width: 11px; height: 11px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }

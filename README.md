@@ -4,7 +4,7 @@ A zero-dependency spatial workspace organizer for macOS, written in pure Rust:
 a 3D / 2.5D explorer for every storage on the Mac, plus a harness that runs a
 team of AI agents inside the rights you give them.
 
-**Status:** alpha, `0.1.0-alpha` (Cargo.toml), in active development. macOS only.
+**Status:** alpha, `0.1.0-alpha` (Cargo.toml), in active development. macOS (native window) and Linux (browser UI; see [docs/HUB_AND_DUO.md](docs/HUB_AND_DUO.md)).
 Project page: <https://maximilien-pelletier.vercel.app/en/zorganic>
 
 The plan follows Gall's Law: first a minimal, crash-free core, then layout
@@ -33,7 +33,7 @@ shared skills, territories, `harness.json`).
 
 ## Run
 
-Requires macOS and a Rust toolchain that supports edition 2024.
+Requires a Rust toolchain that supports edition 2024. On macOS you get the native window. On Linux, `zorganic` serves the same app and opens it in your browser (needs `curl`, `sqlite3` and `xdg-open`; `gh` is optional, for the GitHub tab).
 
 ```sh
 cargo run --release                 # open the Zorganic window (everything in one app)
@@ -76,6 +76,8 @@ write.
 **Claude plan meter** (top bar, every view; also Control room and Settings › Plans & usage): your plan (e.g. *Ultra plan · Max 20×*), the % used of each limit Anthropic meters (5-hour session, weekly all-models, weekly per-model), a countdown to each reset, the tokens actually spent on this machine (Claude Code logs + Hermes sessions) and an estimate of the tokens left. Percent and reset times come from Anthropic's usage endpoint using Claude Code's own login (macOS Keychain or `~/.claude/.credentials.json`); the token goes to curl on stdin, is never logged, never returned to the page, never refreshed by Zorganic. Click the pill for the full card; ↻ Refresh usage asks again (otherwise once a minute).
 
 **🕐 Team** (or click the clock): agents as spheres wrapped in a 24 h calendar ring, with a week grid you click to set hours, timers, templates, shared calendars and spaces, Hierarchy vs Flat organisation, and a team channel. Every agent action goes through one rights gate; see [docs/PHASE3_5_TEAM_AND_SHARES.md](docs/PHASE3_5_TEAM_AND_SHARES.md).
+
+**◎ Hub** (subscriptions, API keys, websites, Hermes usage per provider/model, machines and the models they run, project asset folders on OneDrive/SSD/drives, GitHub freshness) and **⇄ Duo** (two Hermes agents that talk turn by turn and write into each other's `inbox/`, with pre-written, AI-improvable orders): see [docs/HUB_AND_DUO.md](docs/HUB_AND_DUO.md).
 
 **Views:** 🌐 Globe · ◎ Circles · 🎞 Carousel (⇣ unrolls into the 2.5D list,
 ⟲ flips a case to its metadata back) · ☰ List · ▦ Grid · ∩ Sets · ✎ Notes.

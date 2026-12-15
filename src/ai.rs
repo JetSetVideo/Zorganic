@@ -367,6 +367,7 @@ pub fn http_post(url: &str, headers: &[(String, String)], secret: Option<String>
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn keychain_get(account: &str) -> Option<String> {
     let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"]).output().ok()?;
     let k = String::from_utf8(out.stdout).ok()?.trim().to_string();
@@ -374,6 +375,7 @@ pub fn keychain_get(account: &str) -> Option<String> {
 }
 
 /// Store via `security -i` so the key never appears in the process list.
+#[cfg(target_os = "macos")]
 pub fn keychain_set(account: &str, key: &str) -> Result<(), String> {
     let mut child = Command::new("/usr/bin/security")
         .arg("-i")
@@ -388,6 +390,55 @@ pub fn keychain_set(account: &str, key: &str) -> Result<(), String> {
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+/// Linux: libsecret (`secret-tool`, key on stdin) when installed, else a
+/// 0600 file under the data dir's `keys/` (0700). Control characters rejected.
+#[cfg(not(target_os = "macos"))]
+fn key_file(account: &str) -> Option<PathBuf> {
+    let safe: String = account.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    let root = crate::config::Paths::resolve().ok()?.root;
+    Some(root.join("keys").join(safe))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keychain_get(account: &str) -> Option<String> {
+    if let Ok(out) = Command::new("secret-tool").args(["lookup", "service", KEYCHAIN_SERVICE, "account", account]).output() {
+        let k = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !k.is_empty() {
+            return Some(k);
+        }
+    }
+    let k = std::fs::read_to_string(key_file(account)?).ok()?.trim().to_string();
+    (!k.is_empty()).then_some(k)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keychain_set(account: &str, key: &str) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if key.chars().any(|c| c.is_control()) {
+        return Err("key contains control characters".into());
+    }
+    if let Ok(mut child) = Command::new("secret-tool")
+        .args(["store", "--label", &format!("Zorganic {account}"), "service", KEYCHAIN_SERVICE, "account", account])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(key.as_bytes());
+        }
+        if child.wait().map(|s| s.success()).unwrap_or(false) {
+            return Ok(());
+        }
+    }
+    let f = key_file(account).ok_or("no data dir")?;
+    let dir = f.parent().ok_or("bad key path")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let mut fh = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&f).map_err(|e| e.to_string())?;
+    fh.write_all(key.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[derive(Debug)]

@@ -248,6 +248,7 @@ fn captures_are_files_listed_reused_and_deleted() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn native_views_stream_into_the_same_window() {
     let mut srv = server("scene");
     let tok = srv.token().to_string();

@@ -96,6 +96,10 @@ impl Procs {
             .current_dir(cwd)
             .env("PATH", child_path())
             .env("NO_COLOR", "1")
+            // Linux: a low inotify limit (fs.inotify.max_user_watches) makes Next/webpack
+            // dev servers die with ENOSPC. Polling watchers avoid the limit without sudo.
+            .env("WATCHPACK_POLLING", "true")
+            .env("CHOKIDAR_USEPOLLING", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

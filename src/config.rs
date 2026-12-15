@@ -55,9 +55,17 @@ impl Paths {
             return Ok(Paths::at(h));
         }
         let home = env::var_os("HOME").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
-        let support = Path::new(&home).join("Library/Application Support");
-        let (new, old) = (support.join("Zorganic"), support.join("Maxnager"));
-        Ok(Paths::at(if !new.exists() && old.is_dir() { old } else { new }))
+        #[cfg(not(target_os = "macos"))]
+        {
+            let base = env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&home).join(".local/share"));
+            return Ok(Paths::at(base.join("Zorganic")));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let support = Path::new(&home).join("Library/Application Support");
+            let (new, old) = (support.join("Zorganic"), support.join("Maxnager"));
+            Ok(Paths::at(if !new.exists() && old.is_dir() { old } else { new }))
+        }
     }
 
     /// One-time move of the pre-rename data directory

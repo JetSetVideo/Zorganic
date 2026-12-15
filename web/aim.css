@@ -1,0 +1,21 @@
+/* Alt-aim overlay (aim.js) */
+.aim-ui { position: fixed; inset: 0; pointer-events: none; z-index: 9000; }
+.aim-ui[hidden] { display: none; }
+.aim-reticle { position: fixed; border: 2px solid var(--cyan, #06B6D4); border-radius: 6px; box-shadow: 0 0 0 1px rgba(6,182,212,.35), 0 0 18px rgba(6,182,212,.35); transition: left .08s, top .08s, width .08s, height .08s; }
+.aim-reticle::before, .aim-reticle::after { content: ''; position: absolute; width: 10px; height: 10px; border: 2px solid var(--amber, #F59E0B); }
+.aim-reticle::before { left: -5px; top: -5px; border-right: 0; border-bottom: 0; }
+.aim-reticle::after { right: -5px; bottom: -5px; border-left: 0; border-top: 0; }
+.aim-focus .aim-reticle { box-shadow: 0 0 0 9999px rgba(3,6,14,.66), 0 0 18px rgba(6,182,212,.5); }
+.aim-label { position: fixed; max-width: 70vw; padding: 2px 8px; border-radius: 5px; background: #06B6D4; color: #0B0F19; font: 600 12px/20px ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aim-label .aim-dim { font-weight: 400; opacity: .75; }
+.aim-card { position: fixed; pointer-events: auto; width: 320px; max-height: 70vh; overflow: auto; display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: var(--bg2, #111827); color: var(--fg, #F1F5F9); border: 1px solid var(--edge, rgba(255,255,255,.14)); box-shadow: 0 16px 40px rgba(0,0,0,.5); }
+.aim-card[hidden] { display: none; }
+.aim-name { font-size: 14px; font-weight: 700; color: var(--cyan, #06B6D4); word-break: break-all; }
+.aim-path { word-break: break-word; }
+.aim-kids { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 180px; overflow: auto; }
+.aim-kid { all: unset; cursor: pointer; font: 12px ui-monospace, monospace; padding: 2px 6px; border-radius: 4px; display: block; }
+.aim-kid:hover, .aim-kid:focus-visible { background: rgba(6,182,212,.15); }
+.aim-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+html.aim-on, html.aim-on * { cursor: crosshair !important; }
+.aim-collapsed > :not(:first-child) { display: none !important; }
+.aim-collapsed { height: auto !important; min-height: 0 !important; }

@@ -82,7 +82,13 @@ pub struct Plan {
     pub by: String,
     pub created: f64,
     pub deleted: bool,
+    /// Target folders/paths the agent works on (chips in the calendar).
+    pub folders: Vec<String>,
 }
+
+/// Max folders per plan and max chars per folder path.
+pub const MAX_FOLDERS: usize = 12;
+pub const MAX_FOLDER_LEN: usize = 400;
 
 impl Plan {
     pub fn to_json(&self) -> Json {
@@ -97,6 +103,7 @@ impl Plan {
             ("by", Json::str(&self.by)),
             ("created", Json::Num(self.created)),
             ("deleted", Json::Bool(self.deleted)),
+            ("folders", Json::Arr(self.folders.iter().map(|f| Json::str(f)).collect())),
         ])
     }
 
@@ -114,6 +121,7 @@ impl Plan {
             by: s("by"),
             created: n("created"),
             deleted: j.get("deleted").and_then(Json::as_bool).unwrap_or(false),
+            folders: folders_of(j),
         })
     }
 
@@ -128,10 +136,21 @@ impl Plan {
         if self.start < now - 7.0 * 86400.0 || self.start > now + 366.0 * 86400.0 {
             return Err("start must be within the last week or the next year".into());
         }
+        if self.folders.len() > MAX_FOLDERS || self.folders.iter().any(|f| f.trim().is_empty() || f.chars().count() > MAX_FOLDER_LEN) {
+            return Err(format!("at most {MAX_FOLDERS} non-empty folders of ≤{MAX_FOLDER_LEN} characters"));
+        }
         if self.why.chars().count() > 240 {
             return Err("reason longer than 240 characters".into());
         }
         Ok(())
+    }
+}
+
+/// `folders` array of strings from a JSON object (missing → empty).
+pub fn folders_of(j: &Json) -> Vec<String> {
+    match j.get("folders") {
+        Some(Json::Arr(a)) => a.iter().filter_map(Json::as_str).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -301,9 +320,9 @@ mod tests {
     fn orders_and_plans_appear_and_plans_fold() {
         let o = OrderRec { id: 2, agent: "agent:ws-orchestrator".into(), text: "check inbox".into(), next: 5000.0, timebox_secs: 0.0, action: "message".into() };
         let lines = vec![
-            Plan { id: 1, agent: "agent:artist".into(), title: "storyboard".into(), project: String::new(), start: 6000.0, minutes: 30.0, why: "film".into(), by: "user:max".into(), created: 1.0, deleted: false }.to_json(),
-            Plan { id: 2, agent: "agent:ai".into(), title: "x".into(), project: String::new(), start: 6000.0, minutes: 5.0, why: String::new(), by: "u".into(), created: 1.0, deleted: false }.to_json(),
-            Plan { id: 2, agent: "agent:ai".into(), title: "x".into(), project: String::new(), start: 6000.0, minutes: 5.0, why: String::new(), by: "u".into(), created: 1.0, deleted: true }.to_json(),
+            Plan { id: 1, agent: "agent:artist".into(), title: "storyboard".into(), project: String::new(), start: 6000.0, minutes: 30.0, why: "film".into(), by: "user:max".into(), created: 1.0, deleted: false, folders: vec![] }.to_json(),
+            Plan { id: 2, agent: "agent:ai".into(), title: "x".into(), project: String::new(), start: 6000.0, minutes: 5.0, why: String::new(), by: "u".into(), created: 1.0, deleted: false, folders: vec![] }.to_json(),
+            Plan { id: 2, agent: "agent:ai".into(), title: "x".into(), project: String::new(), start: 6000.0, minutes: 5.0, why: String::new(), by: "u".into(), created: 1.0, deleted: true, folders: vec![] }.to_json(),
         ];
         let plans = fold_plans(&lines);
         assert_eq!(plans.len(), 1, "deleted plan folded away");
@@ -316,7 +335,7 @@ mod tests {
 
     #[test]
     fn plan_validation() {
-        let mut p = Plan { id: 1, agent: "a".into(), title: "t".into(), project: String::new(), start: 100.0, minutes: 30.0, why: String::new(), by: "u".into(), created: 0.0, deleted: false };
+        let mut p = Plan { id: 1, agent: "a".into(), title: "t".into(), project: String::new(), start: 100.0, minutes: 30.0, why: String::new(), by: "u".into(), created: 0.0, deleted: false, folders: vec![] };
         assert!(p.validate(100.0).is_ok());
         p.minutes = 0.0;
         assert!(p.validate(100.0).is_err());
@@ -325,6 +344,13 @@ mod tests {
         assert!(p.validate(100.0).is_err());
         p.title = "t".into();
         p.start = 100.0 + 400.0 * 86400.0;
+        assert!(p.validate(100.0).is_err());
+        p.start = 100.0;
+        p.folders = vec!["~/Desktop/Zorganic/src".into()];
+        assert!(p.validate(100.0).is_ok());
+        let back = Plan::from_json(&p.to_json()).unwrap();
+        assert_eq!(back.folders, p.folders, "folders round-trip");
+        p.folders = vec![" ".into()];
         assert!(p.validate(100.0).is_err());
     }
 }

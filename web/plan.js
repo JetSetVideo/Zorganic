@@ -7,7 +7,21 @@
 'use strict';
 (() => {
   const { h } = Z;
-  const P = Z.Plan = { data: null, painters: new Set(), timer: 0, fast: 0 };
+  const P = Z.Plan = { data: null, painters: new Set(), timer: 0, fast: 0, accounts: null };
+
+  // ── accounts selector: constants ──
+  // Contract type → colour class (plan.css) and label. "attention" is not a
+  // type but an outline on top of it (no key, expired, needs validation).
+  const CONTRACTS = {
+    subscription: { label: 'Flat plan', cls: 'ct-sub' },
+    payg: { label: 'Pay-as-you-go', cls: 'ct-payg' },
+    free: { label: 'Free tier', cls: 'ct-free' },
+  };
+  const ACCOUNT_KINDS = ['subscription', 'api'];
+  const ACTIVE_KEY = 'zorganic.plan.active';
+  const CLAUDE_ID = 'claude-anthropic';
+  const WINDOW_DAYS = 30;
+  const ACCOUNTS_POLL_MS = 5 * 60e3;
 
   // ── formatting ──
   const tok = (n) => {
@@ -136,6 +150,84 @@
     return el;
   };
 
+  // ── accounts selector: pure helpers ──
+  const contractOf = (e) => /free/i.test(e.plan || '') && !/pay|credit/i.test(e.plan || '') ? 'free'
+    : e.kind === 'subscription' ? 'subscription' : 'payg';
+  const attentionOf = (e, nowMs) => {
+    if (e.key_present === false) return 'no key';
+    const r = e.renews ? Date.parse(e.renews) : NaN;
+    if (!isNaN(r) && r < nowMs) return 'expired';
+    if (e.env && e.key_present == null) return 'needs validation';
+    return '';
+  };
+  const tokens30d = (e, daily, day0) => !e.provider ? null : (daily || [])
+    .filter((d) => d.day > day0 - WINDOW_DAYS && String(d.provider).includes(e.provider))
+    .reduce((a, d) => a + (d.tokens || 0), 0);
+  const money = (v) => v ? '$' + Number(v).toFixed(v >= 100 ? 0 : 2) : '—';
+  // One row model per account: everything the popover and the pill show.
+  const accountRows = (j, nowMs, kinds) => {
+    const day0 = Math.floor(nowMs / 86400e3);
+    const daily = (j && j.usage && j.usage.daily) || [];
+    return ((j && j.entries) || []).filter((e) => kinds.includes(e.kind)).map((e) => ({
+      id: e.id, name: e.name, plan: e.plan || '', kind: e.kind, url: e.url || '',
+      contract: contractOf(e), attention: attentionOf(e, nowMs),
+      tokens: tokens30d(e, daily, day0), cost: (e.usage && e.usage.cost) || 0, fee: e.cost_month || 0,
+      renews: e.renews || '', key: e.env ? (e.key_present ? 'key set' : 'no key') : 'no key needed', env: e.env || '',
+      last: e.usage && e.usage.last_seen,
+    }));
+  };
+  P.activeId = () => localStorage.getItem(ACTIVE_KEY) || CLAUDE_ID;
+  P.setActive = (id) => { localStorage.setItem(ACTIVE_KEY, id); P.paint(); };
+  P.loadAccounts = async function loadAccounts() {
+    try { P.accounts = await Z.api('/api/hub/accounts'); } catch (e) { P.accounts = { error: e.message, entries: [] }; }
+    P.paint();
+    return P.accounts;
+  };
+  P.accountRows = () => accountRows(P.accounts, Date.now(), ACCOUNT_KINDS);
+  P.contracts = CONTRACTS;
+
+  function accountRow(r, maxTok, active, onPick) {
+    const c = CONTRACTS[r.contract];
+    const bar = h('div', { class: 'acct-bar', role: 'img', 'aria-label': `${r.tokens == null ? 'no usage tracked' : tok(r.tokens) + ' tokens in ' + WINDOW_DAYS + ' days'}` }, h('div', { class: 'acct-fill' }));
+    bar.firstChild.style.transform = `scaleX(${r.tokens && maxTok ? Math.max(0.01, r.tokens / maxTok) : 0})`;
+    return h('button', {
+      class: `acct-row ${c.cls}${r.attention ? ' attn' : ''}${active ? ' active' : ''}`, type: 'button', role: 'option',
+      'aria-selected': active ? 'true' : 'false', 'data-c': 'ClaudePlan/Account/' + r.id,
+      title: `${r.name} — ${c.label}${r.attention ? ' · ' + r.attention : ''}${r.env ? ' · ' + r.env : ''}. Click to show it in the top bar.`,
+      onclick: (e) => { e.stopPropagation(); onPick(r.id); },
+    },
+      h('span', { class: 'acct-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'acct-name' }, h('strong', { text: r.name }), h('span', { class: 'muted small', text: r.plan || c.label })),
+      h('span', { class: 'acct-use' }, bar, h('span', { class: 'small mono', text: r.tokens == null ? 'not tracked' : tok(r.tokens) + ' · ' + WINDOW_DAYS + 'd' })),
+      h('span', { class: 'acct-cost small mono', text: r.fee ? money(r.fee) + '/mo' : money(r.cost) }),
+      h('span', { class: 'acct-renew small muted', text: r.renews ? '↻ ' + r.renews : '—' }),
+      h('span', { class: 'acct-key small ' + (r.attention ? 'red-text' : 'muted'), text: r.attention || r.key }));
+  }
+
+  Z.accountsCard = function accountsCard(onPick) {
+    const el = h('section', { class: 'panel plane acct-card', 'data-c': 'Panel/Accounts' });
+    const paint = () => {
+      if (!el.isConnected && el.dataset.mounted) return false;
+      const rows = P.accountRows();
+      const maxTok = Math.max(0, ...rows.map((r) => r.tokens || 0));
+      const legend = h('div', { class: 'acct-legend small muted' },
+        ...Object.values(CONTRACTS).map((c) => h('span', { class: c.cls }, h('span', { class: 'acct-dot' }), ' ' + c.label)),
+        h('span', { class: 'attn-l' }, h('span', { class: 'acct-dot' }), ' needs attention'));
+      el.replaceChildren(
+        h('div', { class: 'panel-head' }, h('h2', { class: 'qhead grow' }, h('span', { class: 'wl', text: 'WHICH' }), ' ', h('span', { class: 'qtitle', text: `Subscriptions & APIs · ${rows.length}` })), legend),
+        !P.accounts ? h('div', { class: 'plan-msg muted', text: 'loading…' })
+          : P.accounts.error ? h('div', { class: 'plan-msg st-border-warn', text: P.accounts.error })
+          : h('div', { class: 'acct-list', role: 'listbox', 'aria-label': 'Account shown in the top bar' },
+            h('div', { class: 'acct-row acct-headrow small muted', 'aria-hidden': 'true' }, h('span'), h('span', { text: 'name · plan' }), h('span', { text: `tokens ${WINDOW_DAYS} d` }), h('span', { text: 'cost' }), h('span', { text: 'renews' }), h('span', { text: 'key' })),
+            ...rows.map((r) => accountRow(r, maxTok, r.id === P.activeId(), onPick))));
+    };
+    el.dataset.mounted = '';
+    P.painters.add(paint);
+    paint();
+    requestAnimationFrame(() => { el.dataset.mounted = '1'; });
+    return el;
+  };
+
   // ── the top-bar pill (every view) ──
   function mountPill() {
     const slot = Z.$('#plan-pill'); if (!slot) return;
@@ -150,7 +242,10 @@
     };
     const openPop = () => {
       if (pop) { close(); return; }
-      pop = h('div', { class: 'plan-pop', role: 'dialog', 'aria-label': 'Claude plan usage' }, Z.planCard({ flat: true }));
+      pop = h('div', { class: 'plan-pop', role: 'dialog', 'aria-label': 'Subscriptions, APIs and Claude plan usage' },
+        Z.accountsCard((id) => { P.setActive(id); Z.track('reach', 'shell/plan-active/' + id); }),
+        Z.planCard({ flat: true }));
+      P.loadAccounts();
       slot.append(pop);
       btn.setAttribute('aria-expanded', 'true');
       Z.track('reach', 'shell/claude-plan');
@@ -160,6 +255,8 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
     slot.replaceChildren(btn);
     P.painters.add(() => {
+      const other = P.activeId() !== CLAUDE_ID && P.accountRows().find((r) => r.id === P.activeId());
+      if (other) { paintOther(btn, other); return; }
       const d = P.data;
       if (!d || !d.ok) {
         btn.replaceChildren(h('span', { class: 'wlabel', text: 'CLAUDE' }), h('span', { class: 'plan-pill-v muted', text: d && !d.loading ? 'usage unavailable' : '…' }));
@@ -184,6 +281,23 @@
     });
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { mountPill(); P.start(); });
-  else { mountPill(); P.start(); }
+  // pill for a non-Claude account: tokens over the window + contract colour
+  function paintOther(btn, r) {
+    const c = CONTRACTS[r.contract];
+    const maxTok = Math.max(1, ...P.accountRows().map((x) => x.tokens || 0));
+    const mini = h('span', { class: 'plan-mini' }, h('span', { class: 'plan-mini-fill acct-fill' }));
+    mini.firstChild.style.transform = `scaleX(${Math.min(1, (r.tokens || 0) / maxTok)})`;
+    btn.className = `plan-pill acct-pill ${c.cls}${r.attention ? ' attn' : ''}`;
+    btn.replaceChildren(
+      h('span', { class: 'wlabel' }, h('span', { class: 'acct-dot' }), ' ' + (r.name + (r.plan ? ' · ' + r.plan : '')).toUpperCase()),
+      h('span', { class: 'plan-pill-v' },
+        h('strong', { text: r.tokens == null ? '—' : tok(r.tokens) }), h('span', { class: 'muted', text: ` tok · ${WINDOW_DAYS}d` }), mini,
+        h('span', { class: r.attention ? 'red-text' : 'muted', text: r.attention || (r.fee ? money(r.fee) + '/mo' : money(r.cost)) })));
+    btn.title = `${r.name} — ${c.label}${r.attention ? ' · ' + r.attention : ''}. Click to switch account (Claude stays the default).`;
+  }
+
+  function boot() { P.loadAccounts(); setInterval(P.loadAccounts, ACCOUNTS_POLL_MS); }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { mountPill(); P.start(); boot(); });
+  else { mountPill(); P.start(); boot(); }
 })();

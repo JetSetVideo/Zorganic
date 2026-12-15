@@ -1,3 +1,4 @@
+#![cfg_attr(not(target_os = "macos"), allow(unused_variables, unused_assignments, dead_code))]
 //! `zorganic` — entry point and CLI modes.
 
 use zorganic::app::App;
@@ -111,12 +112,23 @@ fn real_main() -> Result<(), String> {
         };
         let paths = if explicit_home { paths } else { paths.migrate_legacy() };
         let opts = zorganic::serve::ServeOptions { port, open, root, paths, persist: true, native: mode == "app" };
+        // Linux/other: no native webview — the unified app is served and opened in the browser.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let opts = zorganic::serve::ServeOptions { open: open || mode == "app", native: false, ..opts };
+            return zorganic::serve::run(opts);
+        }
+        #[cfg(target_os = "macos")]
         if mode == "serve" {
             return zorganic::serve::run(opts);
         }
+        #[cfg(target_os = "macos")]
         let _ = zorganic::serve::SNAPPER.set(zorganic::platform::macos::webview::snap_window);
+        #[cfg(target_os = "macos")]
         zorganic::serve::install_signal_handlers();
+        #[cfg(target_os = "macos")]
         let url = zorganic::serve::start_background(opts)?;
+        #[cfg(target_os = "macos")]
         return zorganic::platform::macos::webview::run(&url, &format!("Zorganic — v{APP_VERSION}"), (1440.0, 900.0));
     }
     let ops = script::parse(&script_src)?;
@@ -151,6 +163,11 @@ fn real_main() -> Result<(), String> {
             print!("{}", report.to_pretty());
             Ok(())
         }
+        #[cfg(not(target_os = "macos"))]
+        "snapshot" => Err("--snapshot needs the macOS renderer; on Linux use --serve".into()),
+        #[cfg(not(target_os = "macos"))]
+        _ => Err("the classic window is macOS-only; run `zorganic` (opens the browser app) or `zorganic --serve`".into()),
+        #[cfg(target_os = "macos")]
         "snapshot" => {
             let opts = zorganic::headless::HeadlessOptions {
                 width_pt: size.0,
@@ -164,6 +181,7 @@ fn real_main() -> Result<(), String> {
             print!("{}", report.to_json().to_pretty());
             Ok(())
         }
+        #[cfg(target_os = "macos")]
         _ => zorganic::platform::macos::window::run(
             app,
             zorganic::platform::macos::window::GuiOptions { script: ops, snapshot: out, exit_after_ms: exit_after },

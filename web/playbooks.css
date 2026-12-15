@@ -1,0 +1,19 @@
+/* Playbooks + design swarm */
+.pb { display: grid; grid-template-columns: 280px minmax(0, 1fr) 320px; gap: var(--s3); height: 100%; min-height: 0; overflow: hidden; }
+.pb > .pb-editor { grid-column: 2 / -1; }
+.pb-list { gap: 8px; overflow: auto; }
+.pb-editor { gap: 10px; overflow: auto; }
+.pb-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--s3); min-height: 0; flex: 1 1 auto; }
+.pb-col { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.pb-text { flex: 1 1 auto; min-height: 420px; resize: vertical; background: var(--well); border: 1px solid var(--line2); border-radius: var(--r2); padding: 10px; color: var(--fg); font-size: 13px; line-height: 1.5; }
+.pb-vars { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+.pb-vars label { display: flex; flex-direction: column; gap: 2px; }
+.pb-vars input { background: var(--well); border: 1px solid var(--line2); border-radius: var(--r1); padding: 5px 8px; color: var(--fg); }
+.pb-out { max-height: 420px; font-size: 13px; }
+.pb-swarm { gap: 8px; overflow: auto; min-height: 0; }
+.pb-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.pb-shot { display: flex; flex-direction: column; gap: 4px; padding: 4px; text-decoration: none; color: var(--fg2); }
+.pb-shot img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: var(--r1); border: 1px solid var(--line); }
+.pb-decisions { overflow: auto; }
+.pb-tabs { display: flex; gap: 6px; }
+@media (max-width: 1200px) { .pb { grid-template-columns: 240px minmax(0, 1fr); } .pb-decisions { grid-column: 1 / -1; } .pb-grid { grid-template-columns: 1fr; } }

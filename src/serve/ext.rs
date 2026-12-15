@@ -198,7 +198,7 @@ impl Server {
             return Response::error(403, &e);
         }
         let id = j.get("id").and_then(Json::as_f64).map(|v| v as u64).filter(|v| *v > 0).unwrap_or_else(|| self.plans.iter().map(|p| p.id).max().unwrap_or(0) + 1);
-        let p = Plan { id, agent: agent.clone(), title: s("title"), project: s("project"), start: n("start"), minutes: n("minutes"), why: s("why"), by: self.user.clone(), created: unix_now() as f64, deleted: false };
+        let p = Plan { id, agent: agent.clone(), title: s("title"), project: s("project"), start: n("start"), minutes: n("minutes"), why: s("why"), by: self.user.clone(), created: unix_now() as f64, deleted: false, folders: schedule::folders_of(j) };
         if let Err(e) = p.validate(unix_now() as f64) {
             return Response::error(400, &e);
         }
@@ -573,7 +573,7 @@ impl Server {
             _ => self.app.paths.root.join("prompts"),
         };
         let _ = std::fs::create_dir_all(&target);
-        crate::platform::macos::shell::reveal(&target);
+        crate::osshell::reveal(&target);
         Response::json(Json::obj(vec![("path", Json::Str(target.to_string_lossy().into_owned()))]).to_pretty())
     }
 

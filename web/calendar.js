@@ -16,6 +16,31 @@
   const STEPS = [5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY];
   const DISC = [['build', 'Build'], ['quality', 'Quality'], ['design', 'Design'], ['intelligence', 'Intelligence'], ['infra', 'Infra']];
   const MODEL_NONE = 'none — runs commands only';
+  // Plan-editing knobs (owner style: constants here, passed into functions as params).
+  const SNAP_MIN = 15;                                 // every drag/resize snaps to this
+  const MIN_PLAN_MIN = 15;                             // shortest block a resize allows
+  const MAX_PLAN_MIN = 24 * 60;                        // longest block (server limit)
+  const NEW_BLOCK_MIN = 60;                            // agent dropped on the grid → 1 h block
+  const DRAG_PX = 4;                                   // movement before a press becomes a drag
+  const PX_PER_HOUR_DEFAULT = 1000 / 24;               // k = 1 → BASE (1 day) spans 1000 px
+  const PLAN_COLORS = { sat: 62, light: 56, alpha: 0.9 }; // agent colour on plan blocks
+  const MAX_FOLDERS = 12;                              // mirrors schedule::MAX_FOLDERS
+  // ── small pure time↔px maths ──
+  const secsToPx = (secs, pxPerSec) => secs * pxPerSec;
+  const pxToSecs = (px, pxPerSec) => px / pxPerSec;
+  const snapTime = (t, snapSecs) => Math.round(t / snapSecs) * snapSecs;
+  const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  /** Move [s0,e0] by dt seconds, start snapped; duration kept. */
+  const moveSpan = (s0, e0, dt, snapSecs) => { const ns = snapTime(s0 + dt, snapSecs); return [ns, ns + (e0 - s0)]; };
+  /** Drag one edge ('l' | 'r') by dt seconds; snapped, duration clamped to [minSecs, maxSecs]. */
+  const resizeSpan = (s0, e0, dt, edge, snapSecs, minSecs, maxSecs) => (edge === 'l'
+    ? [clampNum(snapTime(s0 + dt, snapSecs), e0 - maxSecs, e0 - minSecs), e0]
+    : [s0, clampNum(snapTime(e0 + dt, snapSecs), s0 + minSecs, s0 + maxSecs)]);
+  const spanMinutes = (a, b, minMin, maxMin) => clampNum(Math.round((b - a) / 60), minMin, maxMin);
+  const agentColor = (hue, c) => `hsl(${hue} ${c.sat}% ${c.light}% / ${c.alpha})`;
+  /** When does the block pop out: "in 2 h 5 min" · "running · 20 min left" · "ended 1 h ago". */
+  const popText = (start, end, now) => (start > now ? '⏱ in ' + durOf(start - now) : end > now ? '▶ ' + durOf(end - now) + ' left' : '✓ ended ' + durOf(now - end) + ' ago');
+  const folderLabel = (f) => String(f).replace(/\/+$/, '').split('/').pop() || f;
   const KIND = { run_step: 'Pipeline step', order: 'Standing order', plan: 'Plan' };
   const CHIP = { done: 'ok', running: 'running', planned: 'pending', failed: 'error', skipped: 'skipped', denied: 'denied', 'done?': 'info', 'running?': 'pending' };
   const WORD = { done: '✓ done', running: '▶ running', planned: '… planned', failed: '✕ failed', skipped: '↷ skipped', denied: '⊘ denied', 'done?': '? time passed', 'running?': '? due now' };
@@ -37,6 +62,7 @@
     const hh = Math.floor(m / 60), mm = m % 60;
     return hh < 48 ? hh + ' h' + (mm ? ' ' + mm + ' min' : '') : Math.round(hh / 2.4) / 10 + ' d';
   };
+  const durOf = (s) => dur(s);
   const rel = (t, now) => { const d = t - now; return Math.abs(d) < 60 ? 'now' : d > 0 ? 'in ' + dur(d) : dur(-d) + ' ago'; };
   const whenText = (it, now) => {
     const end = it.status === 'running' ? Math.max(it.end, now) : it.end;
@@ -69,7 +95,7 @@
       const o = this.o = Object.assign({ rows: [], items: [], labelW: 300, rowH: 44, groupH: 30, nav: true, readOnly: false, mode: 'plan', compact: false }, opts);
       this.skew = o.now != null ? o.now - Date.now() / 1000 : 0;
       this.origin = o.from != null ? o.from : this.now() - 6 * HOUR;
-      this.pps1 = 1000 / BASE;
+      this.pps1 = secsToPx(PX_PER_HOUR_DEFAULT, 1) / HOUR;            // px per second at k = 1
       this.st = { x: 0, y: 0, k: 1 };
       this.W = 800; this.rowEls = new Map(); this.selKey = null; this.busy = false; this.dirty = false;
       this.lock = null; this.raf = 0; this.live = []; this.ghosts = new Set(); this.flashUntil = 0;
@@ -135,8 +161,8 @@
     zoom(f) { if (this.pz) this.pz.zoomAt(this.o.labelW + this.W / 2, 0, f); }
     span(s) { const n = this.now(); this.setRange(n - s / 4, n + s * 3 / 4); }
     today() { const [a, b] = this.range(); this.span(b - a); }
-    snapStep() { const p = this.pps(); return 5 * MIN * p >= 8 ? 5 * MIN : 15 * MIN * p >= 8 ? 15 * MIN : HOUR * p >= 8 ? HOUR : 6 * HOUR; }
-    snap(t) { const s = this.snapStep(); return Math.round(t / s) * s; }
+    snapStep() { return (this.o.snapMin || SNAP_MIN) * MIN; }
+    snap(t) { return snapTime(t, this.snapStep()); }
 
     onPZ(s) {
       this.st = s;
@@ -241,11 +267,20 @@
         b.style.top = (compact ? Math.round((H - bh) / 2) : padY + it._track * (bh + gap)) + 'px';
         b.style.height = bh + 'px';
         const text = (it.estimated ? '≈ ' : '') + (SYM[it.status] || '') + it.title;
-        const sig = compact ? '' : text + '|' + movable + '|' + it.kind;
+        const extra = !compact && it.kind === 'plan' && this.o.barInfo ? this.o.barInfo(it) : null;
+        const pop = extra ? popText(it.start, it.end, this.now()) : '';
+        const sig = compact ? '' : text + '|' + movable + '|' + it.kind + '|' + pop + '|' + (extra ? extra.agentName + extra.folders.join('\u0001') : '');
+        if (extra) { b.style.setProperty('--agent-c', agentColor(extra.hue, this.o.planColors || PLAN_COLORS)); b.classList.add('k-plan-rich'); }
         if (b._sig !== sig) {
           b._sig = sig;
-          b.replaceChildren(compact ? null : icon(it.kind), compact ? null : h('span', { class: 'tl-bar-t', text }),
-            movable ? h('span', { class: 'tl-grip', title: 'drag to change the duration' }) : null);
+          const grip = (edge) => h('span', { class: 'tl-grip ' + edge, 'data-edge': edge, title: edge === 'l' ? 'drag to change the start' : 'drag to change the end' });
+          b.replaceChildren(compact ? null : icon(it.kind),
+            compact ? null : extra
+              ? h('span', { class: 'tl-bar-body' },
+                h('span', { class: 'tl-bar-l1' }, h('span', { class: 'tl-bar-t', text }), h('span', { class: 'tl-bar-pop mono', text: pop })),
+                h('span', { class: 'tl-bar-l2' }, h('span', { class: 'tl-bar-who', text: extra.agentName }), extra.folders.length ? extra.folders.map((f) => h('span', { class: 'tl-fchip', title: f, text: '📁 ' + folderLabel(f) })) : h('span', { class: 'tl-fchip none', text: 'no folders' })))
+              : h('span', { class: 'tl-bar-t', text }),
+            movable ? grip('l') : null, movable ? grip('r') : null);
         }
         const who = this.o.who ? this.o.who(it.agent).name : it.agent;
         b.setAttribute('aria-label', `${WORD[it.status] || it.status} · ${who} · ${it.title} · ${hm(it.start)}–${hm(it.end)}`);
@@ -282,35 +317,83 @@
     barDown(e, b) {
       const it = b._it;
       if (e.button !== 0 || !b.classList.contains('tl-movable')) return;
-      e.stopPropagation();
-      const resize = !!e.target.closest('.tl-grip');
-      const x0 = e.clientX, s0 = it.start, e0 = it.end;
-      let ns = s0, ne = e0, moved = false;
+      e.stopPropagation(); e.preventDefault();
+      const g = e.target.closest('.tl-grip'), edge = g ? g.dataset.edge : null;
+      const x0 = e.clientX, s0 = it.start, e0 = it.end, snapS = this.snapStep();
+      const minS = (this.o.minPlanMin || MIN_PLAN_MIN) * MIN, maxS = (this.o.maxPlanMin || MAX_PLAN_MIN) * MIN;
+      let ns = s0, ne = e0, moved = false, ghost = null;
       try { b.setPointerCapture(e.pointerId); } catch (err) { /* pointer gone */ }
       const move = (ev) => {
         const dx = ev.clientX - x0;
-        if (!moved && Math.abs(dx) < 4) return;
-        moved = true; this.busy = true; b.classList.add('dragging');
-        const dt = dx / this.pps(), step = this.snapStep();
-        if (resize) ne = Math.min(s0 + DAY, Math.max(s0 + Math.min(step, 15 * MIN), this.snap(e0 + dt)));
-        else { ns = this.snap(s0 + dt); ne = ns + (e0 - s0); }
+        if (!moved && Math.abs(dx) < DRAG_PX) return;
+        if (!moved) {                                   // ghost marks where the block was
+          moved = true; this.busy = true; b.classList.add('dragging');
+          ghost = h('div', { class: 'tl-ghost tl-ghost-orig', style: `top:${b.style.top};height:${b.style.height};bottom:auto` });
+          ghost._a = s0; ghost._b = e0; b.parentNode.insertBefore(ghost, b); this.ghosts.add(ghost); this.placeBar(ghost, s0, e0);
+        }
+        const dt = pxToSecs(dx, this.pps());
+        [ns, ne] = edge ? resizeSpan(s0, e0, dt, edge, snapS, minS, maxS) : moveSpan(s0, e0, dt, snapS);
         this.placeBar(b, ns, ne);
-        this.showTip(Object.assign({}, it, { start: ns, end: ne }), ev, resize ? 'release to set the duration' : 'release to move the plan here');
+        b.dataset.drag = `${hm(ns)}–${hm(ne)}`;
+        this.showTip(Object.assign({}, it, { start: ns, end: ne }), ev, `${dayLabel(ns)} ${hm(ns)}–${hm(ne)} · ${dur(ne - ns)} — release to ${edge ? 'set the duration' : 'move it here'} · Esc cancels`);
       };
-      const up = () => {
-        b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up); b.removeEventListener('pointercancel', up);
-        b.classList.remove('dragging'); this.busy = false;
+      const finish = (cancel) => {
+        b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up); b.removeEventListener('pointercancel', cx);
+        document.removeEventListener('keydown', esc, true);
+        try { b.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
+        b.classList.remove('dragging'); delete b.dataset.drag; this.busy = false;
+        if (ghost) { ghost.remove(); this.ghosts.delete(ghost); }
         if (moved) {
           this.justDragged = true; setTimeout(() => { this.justDragged = false; }, 350);
           this.hideTip();
-          if (ns !== s0 || ne !== e0) {
+          if (cancel) this.placeBar(b, s0, e0);
+          else if (ns !== s0 || ne !== e0) {
             it.start = ns; it.end = ne;
-            this.o.onMove(it, { start: Math.round(ns), minutes: Math.max(1, Math.min(1440, Math.round((ne - ns) / 60))) });
+            this.o.onMove(it, { start: Math.round(ns), minutes: spanMinutes(ns, ne, 1, MAX_PLAN_MIN) });
           }
         }
         if (this.dirty) { this.dirty = false; this.renderRows(); }
       };
-      b.addEventListener('pointermove', move); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+      const up = () => finish(false), cx = () => finish(true);
+      const esc = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); } };
+      b.addEventListener('pointermove', move); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', cx);
+      document.addEventListener('keydown', esc, true);
+    }
+    // ── agent label dragged onto the grid → new block in that agent's row ──
+    agentDrag(e, agentId, onDrop, minutes) {
+      if (e.button !== 0 || this.o.readOnly) return;
+      e.preventDefault(); e.stopPropagation();
+      const span = minutes * MIN, re = [...this.rowEls.values()].find((r) => r.row.kind === 'agent' && r.row.id === agentId);
+      if (!re) return;
+      const ghost = h('div', { class: 'tl-ghost tl-ghost-new' }), float = h('div', { class: 'tl-agent-float', text: '＋ ' + (this.o.who ? this.o.who(agentId).name : agentId) });
+      document.body.append(float);
+      let t = null, moved = false;
+      const src = e.currentTarget;
+      try { src.setPointerCapture(e.pointerId); } catch (err) { /* pointer gone */ }
+      const move = (ev) => {
+        if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < DRAG_PX) return;
+        moved = true; this.busy = true;
+        float.style.left = ev.clientX + 12 + 'px'; float.style.top = ev.clientY + 8 + 'px';
+        const box = re.lane.getBoundingClientRect(), gx = ev.clientX - box.left;
+        const over = ev.clientX > box.left && ev.clientX < box.right && ev.clientY > this.scroll.getBoundingClientRect().top;
+        if (!over) { t = null; ghost.remove(); this.ghosts.delete(ghost); float.textContent = '＋ drop on the timeline'; return; }
+        t = this.snap(this.tOf(gx));
+        if (!ghost.isConnected) { re.lane.append(ghost); this.ghosts.add(ghost); re.el.scrollIntoView({ block: 'nearest' }); }
+        ghost._a = t; ghost._b = t + span; this.placeBar(ghost, t, t + span);
+        ghost.textContent = `${hm(t)}–${hm(t + span)} · ${dur(span)}`;
+        float.textContent = `＋ ${dayLabel(t)} ${hm(t)}–${hm(t + span)}`;
+      };
+      const finish = (cancel) => {
+        src.removeEventListener('pointermove', move); src.removeEventListener('pointerup', up); src.removeEventListener('pointercancel', cx);
+        document.removeEventListener('keydown', esc, true);
+        ghost.remove(); this.ghosts.delete(ghost); float.remove(); this.busy = false;
+        if (!cancel && moved && t != null) { this.justDragged = true; setTimeout(() => { this.justDragged = false; }, 350); onDrop({ agent: agentId, start: Math.round(t), minutes }); }
+        if (this.dirty) { this.dirty = false; this.renderRows(); }
+      };
+      const up = () => finish(false), cx = () => finish(true);
+      const esc = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(true); } };
+      src.addEventListener('pointermove', move); src.addEventListener('pointerup', up); src.addEventListener('pointercancel', cx);
+      document.addEventListener('keydown', esc, true);
     }
     // ── pointer: drag on an empty lane draws a plan draft ──
     laneDown(e, re) {
@@ -452,11 +535,11 @@
           h('div', { class: 'tl-tip-head' }, chip(it.status), h('span', { class: 'muted', text: KIND[it.kind] || it.kind })),
           row('WHO', who.name + (who.model ? ' · ' + who.model : '')),
           row('WHAT', (it.estimated ? '≈ ' : '') + it.title, 'what'),
-          row('WHERE', it.project || '— no project'),
+          row('WHERE', [it.project, ...((this.o.barInfo && it.kind === 'plan' && this.o.barInfo(it).folders) || [])].filter(Boolean).join(' · ') || '— no project'),
           row('WHEN', whenText(it, this.now())),
           row('HOW', it.how), row('WHY', it.why, 'why'), row('SOURCE', it.source, 'mono'),
           it.estimated ? h('div', { class: 'tl-tip-note', text: '≈ times are estimated from typical durations' }) : null,
-          h('div', { class: 'tl-tip-note', text: note || (this.o.readOnly ? 'click to open in Calendar' : 'click for details' + (movable ? ' · drag to move · drag the right edge to resize' : '')) }));
+          h('div', { class: 'tl-tip-note', text: note || (this.o.readOnly ? 'click to open in Calendar' : 'click to edit' + (movable ? ' · drag to move · drag either edge to resize · Esc cancels' : '')) }));
       }
       this.tip.classList.remove('hidden');
       const tw = this.tip.offsetWidth, th = this.tip.offsetHeight;
@@ -546,6 +629,8 @@
     byId: new Map(), byAgent: new Map(), collapsed: new Set(), mode: LS('mode') === 'pan' ? 'pan' : 'plan', busyOnly: LS('busy') === '1' };
   try { C.collapsed = new Set(JSON.parse(LS('collapsed') || '[]')); } catch (e) { /* corrupt → none */ }
   const nowS = () => Date.now() / 1000 + C.skew;
+  const planOf = (it) => ((C.d && C.d.plans) || []).find((x) => x.id === planId(it));
+  const barInfo = (it) => { const a = C.byId.get(it.agent), p = planOf(it); return { agentName: a ? a.short || a.name : Z.nameOf(it.agent), hue: Z.hueOf(it.agent), folders: (p && p.folders) || [] }; };
   const nameOf = (id) => { const a = C.byId.get(id); return a ? a.short || a.name : Z.nameOf(id); };
   const who = (id) => {
     const a = C.byId.get(id), p = a && a.parent && C.byId.get(a.parent);
@@ -586,7 +671,8 @@
       r.depth ? h('span', { class: 'tl-tree' + (r.last ? '' : ' mid') }) : null,
       r.hasKids ? h('button', { class: 'tl-caret-btn', type: 'button', 'aria-expanded': String(!r.collapsed), title: `${r.collapsed ? 'Show' : 'Hide'} ${r.nKids} sub-agent${r.nKids === 1 ? '' : 's'}`, text: r.collapsed ? '▸' : '▾', onclick: () => toggle('a:' + a.id) })
         : h('span', { class: 'tl-caret-sp' }),
-      Z.glyph('agent', Z.monogram(a.short || a.name), Z.hueOf(a.id), 22),
+      h('span', { class: 'tl-drag-agent', 'data-no-pan': '', title: `drag ${a.short || a.name} onto the timeline to plan a ${dur(NEW_BLOCK_MIN * MIN)} block`,
+        onpointerdown: (e) => C.tl && C.tl.agentDrag(e, a.id, createBlock, NEW_BLOCK_MIN) }, Z.glyph('agent', Z.monogram(a.short || a.name), Z.hueOf(a.id), 22)),
       h('div', { class: 'tl-who' },
         h('div', { class: 'tl-line1' },
           h('button', { class: 'tl-name', type: 'button', text: a.short || a.name, onclick: () => selectAgent(a.id),
@@ -671,6 +757,7 @@
     const why = h('textarea', { class: 'cal-in', rows: 2, maxlength: 240, placeholder: 'why — the reason the agent will see', text: p.why || '' });
     const projs = (Z.graph ? Z.graph.entities : []).filter((e) => e.kind === 'project');
     const project = h('select', { class: 'cal-in' }, h('option', { value: '', text: '— no project' }), projs.map((e) => h('option', { value: e.id, selected: e.id === p.project, text: e.name })));
+    const folders = folderPicker(p.folders || [], () => { if (o.onDirty) o.onDirty(); }, MAX_FOLDERS);
     const err = h('div', { class: 'cal-err', role: 'alert' });
     const save = h('button', { class: 'btn primary', type: 'submit', text: p.id ? 'Save changes' : 'Add plan' });
     const quick = [15, 30, 60, 120, 240].map((m) => h('button', { class: 'chip', type: 'button', text: m < 60 ? m + ' min' : m / 60 + ' h', onclick: () => { mins.value = m; if (o.onDirty) o.onDirty(); } }));
@@ -682,7 +769,7 @@
       if (!(m >= 1 && m <= 1440)) { err.textContent = 'Duration must be 1 to 1440 minutes.'; mins.focus(); return; }
       save.disabled = true;
       try {
-        const body = { agent: agent.value, title: title.value.trim(), start: Math.round(t), minutes: Math.round(m), why: why.value.trim(), project: project.value };
+        const body = { agent: agent.value, title: title.value.trim(), start: Math.round(t), minutes: Math.round(m), why: why.value.trim(), project: project.value, folders: folders.value() };
         if (p.id) body.id = p.id;
         const r = await Z.api('/api/plan', body);
         Z.status(`plan “${r.title}” saved for ${nameOf(r.agent)} at ${hm(r.start)}`, 'ok');
@@ -693,11 +780,38 @@
     field('WHAT', title), field('WHO', agent),
     h('div', { class: 'cal-form-2' }, field('WHEN (start)', start), field('HOW LONG (min)', mins)),
     h('div', { class: 'cal-quick' }, quick),
-    field('WHY', why), field('WHERE', project), err,
+    field('WHY', why), field('WHERE', project), field('FOLDERS', folders.el), err,
     h('div', { class: 'cal-actions' }, save, o.onCancel ? h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: o.onCancel }) : null, o.extra || null));
     form.addEventListener('input', () => { if (o.onDirty) o.onDirty(); });
     form.addEventListener('keydown', (e) => { if (e.key === 'Escape' && o.onCancel) { e.preventDefault(); e.stopPropagation(); o.onCancel(); } });
     return form;
+  }
+  // Folder chips + a text input that suggests known projects (/api/sources) or takes a typed path.
+  function folderPicker(initial, onChange, max) {
+    const list = initial.slice();
+    const chips = h('div', { class: 'cal-fchips' });
+    const dl = h('datalist', { id: 'cal-src-' + Math.random().toString(36).slice(2) },
+      (C.sources || []).map((s) => h('option', { value: s.path, text: s.name })));
+    const input = h('input', { class: 'cal-in', type: 'text', list: dl.id, placeholder: 'project or path, e.g. ~/Desktop/Zorganic/src — Enter adds', 'aria-label': 'add folder' });
+    const draw = () => chips.replaceChildren(...(list.length ? list.map((f, i) => h('span', { class: 'tl-fchip', title: f },
+      '📁 ' + f, h('button', { class: 'cal-fx', type: 'button', 'aria-label': 'remove ' + f, text: '×', onclick: () => { list.splice(i, 1); draw(); onChange(); } })))
+      : [h('span', { class: 'muted small', text: 'no folders yet' })]));
+    const add = () => { const v = input.value.trim(); if (v && !list.includes(v) && list.length < max) { list.push(v); draw(); onChange(); } input.value = ''; };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    input.addEventListener('change', () => { if ((C.sources || []).some((s) => s.path === input.value)) add(); });
+    draw();
+    return { el: h('div', { class: 'cal-folders' }, chips, input, dl), value: () => { add(); return list.slice(); } };
+  }
+  async function createBlock(m) {
+    try {
+      const r = await Z.api('/api/plan', { agent: m.agent, title: `Task for ${nameOf(m.agent)}`, start: m.start, minutes: m.minutes, why: '', project: '', folders: [] });
+      Z.status(`new ${dur(m.minutes * 60)} block for ${nameOf(m.agent)} at ${hm(m.start)} — describe the task in the panel`, 'ok');
+      Z.track('reach', 'calendar/agent-dropped');
+      C.sel = { item: `plan #${r.id}|${r.agent}` };
+      await refresh(true);
+      if (C.tl) C.tl.mark(C.sel && C.sel.item);
+      renderInsp(true);
+    } catch (e) { Z.status('could not create the block: ' + e.message, 'warn'); }
   }
   function openDraft(p) {
     const form = planForm({ agent: p.agent, start: p.start, minutes: p.minutes, title: '', why: '' }, {
@@ -716,7 +830,7 @@
     const pid = planId(it), p = ((C.d && C.d.plans) || []).find((x) => x.id === pid);
     if (!p) { Z.status('that plan is gone — refreshing', 'warn'); refresh(true); return; }
     try {
-      await Z.api('/api/plan', { id: pid, agent: p.agent, title: p.title, start: m.start, minutes: m.minutes, why: p.why, project: p.project });
+      await Z.api('/api/plan', { id: pid, agent: p.agent, title: p.title, start: m.start, minutes: m.minutes, why: p.why, project: p.project, folders: p.folders || [] });
       Z.status(`moved “${p.title}” to ${hm(m.start)} · ${dur(m.minutes * 60)}`, 'ok');
       Z.track('reach', 'calendar/plan-moved');
     } catch (e) { Z.status('could not move the plan: ' + e.message, 'warn'); }
@@ -786,7 +900,7 @@
     let actions = null;
     if (it.kind === 'plan') {
       const pid = planId(it);
-      const p = ((C.d && C.d.plans) || []).find((x) => x.id === pid) || { id: pid, agent: it.agent, title: it.title, start: it.start, minutes: (it.end - it.start) / 60, why: it.why, project: '' };
+      const p = ((C.d && C.d.plans) || []).find((x) => x.id === pid) || { id: pid, agent: it.agent, title: it.title, start: it.start, minutes: (it.end - it.start) / 60, why: it.why, project: '', folders: [] };
       actions = h('div', { class: 'cal-edit' }, h('h3', { class: 'cal-h3', text: 'EDIT THIS PLAN' }),
         planForm(p, { extra: deleteBtn(pid), onDirty: () => { box.dataset.dirty = '1'; },
           onSaved: (r) => { delete box.dataset.dirty; C.sel = { item: `plan #${r.id}|${r.agent}` }; refresh(true).then(() => { if (C.tl) C.tl.mark(C.sel && C.sel.item); renderInsp(true); }); } }));
@@ -802,6 +916,8 @@
       h('div', { class: 'cal-kv' },
         kv('WHO', whoEl(it.agent)), a ? kv('MODEL', modelBadge(a)) : null,
         kv('WHAT', it.title, 'what'), kv('WHERE', it.project || '— no project'),
+        it.kind === 'plan' ? kv('FOLDERS', (planOf(it) || {}).folders && planOf(it).folders.length ? planOf(it).folders.join(' · ') : '— none') : null,
+        it.kind === 'plan' ? kv('POPS OUT', popText(it.start, it.end, nowS())) : null,
         kv('WHEN', whenText(it, nowS())), it.how ? kv('HOW', it.how) : null,
         kv('WHY', it.why || '— no reason given', 'why'), kv('SOURCE', it.source, 'mono')),
       it.estimated ? h('p', { class: 'cal-note', text: it.status === 'running' ? '≈ The end is estimated from how long this step usually takes in this project.' : '≈ Start and end are projected from typical durations (history); they move as the run progresses.' }) : null,
@@ -908,9 +1024,10 @@
     Z.$('#view').replaceChildren(C.root);
     const span = Math.min(31 * DAY, Math.max(HOUR, Number(LS('span')) || DAY)), now = Date.now() / 1000;
     C.tl = new Timeline(host, {
-      labelW: 300, rowH: 44, groupH: 30, mode: C.mode, from: now - span / 4, to: now + span * 3 / 4,
+      labelW: 300, rowH: 52, groupH: 30, mode: C.mode, from: now - span / 4, to: now + span * 3 / 4,
       corner: [h('span', { class: 'wl', text: 'WHO · MODEL · NOW' }), h('span', { class: 'grow' }), h('span', { class: 'wl', text: 'WHEN →' })],
-      label: labelOf, labelSig, who, onSelect: select, onPlan: openDraft, onMove: movePlan, onRange,
+      label: labelOf, labelSig, who, onSelect: select, onPlan: openDraft, onMove: movePlan, onRange, barInfo,
+      snapMin: SNAP_MIN, minPlanMin: MIN_PLAN_MIN, maxPlanMin: MAX_PLAN_MIN, planColors: PLAN_COLORS,
       hintEmpty: ([a, b]) => `Nothing scheduled ${sameDay(a, b) ? hm(a) : dayLabel(a) + ' ' + hm(a)} – ${sameDay(a, b) ? hm(b) : dayLabel(b) + ' ' + hm(b)}. ${C.mode === 'plan' ? 'Drag' : 'Shift+drag'} on an agent’s row to plan something, or zoom out (pinch, ⌘-scroll, 1w) to find past work.`,
       emptyText: () => (C.err ? `✕ The schedule could not be loaded (${C.err}). The core may be restarting; this retries every 5 s.`
         : !C.d ? 'Loading the schedule…'
@@ -919,6 +1036,7 @@
               h('button', { class: 'btn', type: 'button', text: 'Open Swarm', onclick: () => Z.go('swarm') }))),
     });
     onRange(C.tl.range());
+    Z.api('/api/sources').then((d) => { C.sources = (d.projects || []).filter((x) => x.path).map((x) => ({ name: x.name, path: x.path })); }).catch(() => { C.sources = []; });
     document.addEventListener('keydown', onEsc);
     paint();
     await refresh();
