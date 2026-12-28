@@ -186,3 +186,24 @@ canvas[data-tool="eraser"], canvas[data-tool="pixel"] { cursor: cell; }
 
 @media (max-width: 1180px) { .studio5 { grid-template-columns: minmax(0, 1fr) 330px; } .tool-lbl { display: none; } }
 @media (prefers-reduced-motion: reduce) { .ink-note.flash .ink-note-n, .pchip.flash { animation: none; outline: 2px solid var(--amber); } .saved:hover { transform: none; } }
+
+/* ── launch row, targets with their parameters, exact prompt ── */
+.studio-controls { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 2px 2px 0; min-height: 30px; }
+.prompt-box.chip-ed { flex: none; overflow-x: hidden; }
+.pchip { max-width: min(330px, 97%); }
+.pchip-sum { color: var(--fg3); font: 10.5px/1 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding-left: 5px; margin-left: 2px; border-left: 1px solid var(--line2); }
+.tgs { display: grid; gap: var(--s2); margin: var(--s2) 0; }
+.tg { padding: var(--s2); display: grid; gap: 6px; }
+.tg.stale { border-style: dashed; opacity: .7; }
+.tg-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tg-name { border: 0; background: none; padding: 0; cursor: pointer; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; text-align: left; }
+.tg-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tg-src { font-size: 11px; color: var(--emerald-t); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 62%; }
+.tg-src.muted { color: var(--fg3); }
+.tg-tags { display: flex; flex-wrap: wrap; gap: 4px; max-height: 104px; overflow: auto; }
+.ptag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--well); cursor: pointer; font-size: 11px; line-height: 1.35; }
+.ptag:hover { border-color: var(--fg3); background: var(--card-hi); }
+.ptag-k { color: var(--fg3); } .ptag-v { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 200px; }
+.ptag-c { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--line2); flex: none; }
+.exact-t { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; }

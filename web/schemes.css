@@ -1,0 +1,40 @@
+/* Three colour schemes, picked on the main page (Night · Day · Signal).
+   They sit on top of the Settings theme. Colour codes (same meaning in all three):
+   --run cyan = an agent is working · --next amber = next or needs you
+   --done emerald = finished / workable · --block red = blocked or failed
+   --sync orange = not in sync with GitHub · agents keep their own hue (--agl = its lightness).
+   core.js writes --cyan --amber --emerald inline on <html>, so a scheme that wants
+   its own status colours has to set --run --next --done, not those.
+   --mt* metal of the bezel · --co* dome of the core · --eng* engraved time (clock.css). */
+:root {
+  --run: var(--cyan); --next: var(--amber); --done: var(--emerald); --block: var(--red); --sync: #FF8A1F; --on-next: #111; --agl: 66%;
+  --mt0: #7C8CA8; --mt1: #2B364B; --mt2: #1A2233; --mt3: #55637E; --mt-edge: #8B9AB5; --mt-mark: #E2E8F2; --mt-tri: #1A1204;
+  --co0: #323F58; --co1: #18202F; --co2: #0A0E17; --co-in: .7; --co-out: .55; --co-gloss: .1; --ck-sh: rgba(2, 6, 23, .5);
+  --eng: 62%; --eng-cut: .9; --eng-lip: .3;
+}
+
+/* Day: paper-light, for daytime and screenshots. */
+html[data-scheme="day"] {
+  color-scheme: light; --bg: #ECEFF4; --fg: #0B0F19; --fg2: #3F4B5E; --fg3: #56637A;
+  --well: #DFE4EC; --plane: #F6F8FB; --card: #FFFFFF; --line: #C9D2DE; --line2: #9DA9BB;
+  --sh-dark: rgba(15, 23, 42, .14); --sh-light: rgba(255, 255, 255, .9);
+  --hi: rgba(255, 255, 255, .8); --tex: rgba(15, 23, 42, .04); --tex2: rgba(15, 23, 42, .08);
+  --cyan-t: #0E7490; --amber-t: #B45309; --emerald-t: #047857; --red-t: #BE123C; --rel-t: #6D28D9;
+  --run: #155E75; --next: #92400E; --done: #065F46; --block: #BE123C; --sync: #9A3412; --on-next: #FFF; --agl: 42%;
+  --mt0: #FFFFFF; --mt1: #C2CBD8; --mt2: #98A4B6; --mt3: #F2F5F9; --mt-edge: #7C889B; --mt-mark: #1E293B; --mt-tri: #FFF;
+  --co0: #FFFFFF; --co1: #EEF2F7; --co2: #C3CCD9; --co-in: .3; --co-out: .32; --co-gloss: .7; --ck-sh: rgba(15, 23, 42, .3);
+  --eng: 58%; --eng-cut: .55; --eng-lip: .95;
+}
+html[data-scheme="day"] .glyph text { fill: #F8FAFC; }
+html[data-scheme="day"] .gm-lvl, html[data-scheme="day"] .gm-lvl .muted { color: #FFF; }
+
+/* Signal: black with saturated, high-contrast status colours (focus, streaming, low light). */
+html[data-scheme="signal"] {
+  --bg: #000; --well: #000; --plane: #07080B; --card: #101217; --line: #2E3440; --line2: #59627A;
+  --fg: #FFFFFF; --fg2: #D6DCE6; --fg3: #A9B3C4; --tex: transparent; --hi: rgba(255, 255, 255, .09);
+  --cyan-t: #5CF0FF; --amber-t: #FFC857; --emerald-t: #6BFFAE; --red-t: #FF7A98;
+  --run: #00E5FF; --next: #FFB020; --done: #2BFF88; --block: #FF3B6B;
+  --mt0: #7D8698; --mt1: #22262F; --mt2: #0D0F13; --mt3: #4A5263; --mt-edge: #99A3B5; --mt-mark: #FFF; --mt-tri: #000;
+  --co0: #2B303B; --co1: #111318; --co2: #030304; --co-in: .7; --co-out: .6; --co-gloss: .1; --ck-sh: rgba(0, 0, 0, .7);
+  --eng: 68%; --eng-cut: .95; --eng-lip: .34;
+}

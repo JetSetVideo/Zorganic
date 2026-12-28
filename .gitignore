@@ -1,3 +1,8 @@
 /target
 /dist
 .DS_Store
+__pycache__/
+# UI captures show the owner's own projects and accounts; this repo is public
+/docs/wave*/shots/
+# audit notes about the owner's machine and accounts
+/docs/wave7/

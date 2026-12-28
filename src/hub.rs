@@ -79,10 +79,17 @@ pub fn run_cmd(bin: &str, args: &[&str], secs: u64) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Read while it runs: a child that fills the pipe would never exit.
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+        buf
+    });
     let start = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(st)) => break st,
             Ok(None) if start.elapsed().as_secs() >= secs => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -91,9 +98,9 @@ pub fn run_cmd(bin: &str, args: &[&str], secs: u64) -> Option<String> {
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(_) => return None,
         }
-    }
-    let out = child.wait_with_output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let out = reader.join().ok()?;
+    status.success().then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 // ═══════════════════════════════ shared state ═══════════════════════════════
@@ -356,7 +363,7 @@ pub fn registry_post(j: &Json) -> Result<Json, String> {
 
 // ═══════════════════════════════ accounts + usage ═══════════════════════════════
 
-fn sqlite_json(sql: &str) -> Json {
+pub(crate) fn sqlite_json(sql: &str) -> Json {
     let db = hermes_home().join("state.db");
     if !db.is_file() {
         return Json::Arr(vec![]);
@@ -1570,7 +1577,7 @@ fn planned_blocks(now: f64) -> Vec<Json> {
     crate::schedule::fold_plans(&lines)
         .into_iter()
         .filter(|p| !p.deleted && p.start + p.minutes * 60.0 > now && p.start < now + NEXT_HORIZON_SECS)
-        .map(|p| next_item("plan", &p.agent, &p.title, &p.project, p.start, p.minutes, p.start <= now))
+        .map(|p| next_item("plan", &p.agent, &p.title, &p.project, p.start, p.minutes, false))
         .collect()
 }
 

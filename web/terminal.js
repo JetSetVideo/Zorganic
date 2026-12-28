@@ -115,8 +115,8 @@
       h('span', { class: 'tm-meta mono', title: a.cwd, text: shortDir(a.cwd) }),
       h('span', { class: 'grow' }),
       h('span', { class: 'tm-meta mono', title: 'Hermes session ' + (a.session_id || '(starts on first turn)'), text: '#' + shortSid(a.session_id) }),
-      h('label', { class: 'tm-zip' + (a.compress ? ' on' : ''), title: 'Compress the context sent each turn' },
-        h('input', { type: 'checkbox', checked: a.compress ? '' : null, onchange: (e) => api('agent', { ws: d.id, agent: a.name, compress: e.target.checked }).then(() => refresh(false)) }), ' zip'),
+      h('label', { class: 'tm-zip' + (a.compress !== false ? ' on' : ''), title: 'Compress the context sent each turn (on unless you switch it off)' },
+        h('input', { type: 'checkbox', checked: a.compress !== false ? '' : null, onchange: (e) => api('agent', { ws: d.id, agent: a.name, compress: e.target.checked }).then(() => refresh(false)) }), ' zip'),
       h('button', { class: 'tm-ico', title: 'Agent behaviour', text: '⚙', onclick: () => { T.edit = T.edit === a.name ? '' : a.name; loadPlaybooks().then(render); } }),
       d.agents.length > 1 ? h('button', { class: 'tm-ico', title: 'Remove agent', text: '×', onclick: () => confirm(`Remove ${a.name}?`) && api('agent/remove', { ws: d.id, agent: a.name }).then(() => refresh(true)) }) : null);
   }

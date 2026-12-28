@@ -88,7 +88,7 @@
       const el = h('span', { class: 'pchip k-' + chip.kind, contenteditable: 'false', 'data-chip-id': chip.id, 'data-kind': chip.kind, tabindex: '-1', role: 'button', 'aria-label': `${chip.kind} ${chip.label}` },
         h('span', { class: 'pchip-ico', text: ICON[chip.kind] || '•' }),
         chip.badge != null ? h('span', { class: 'pchip-n', text: String(chip.badge) }) : null,
-        h('span', { class: 'pchip-lbl', text: chip.label }), x);
+        h('span', { class: 'pchip-lbl', text: chip.label }), chip.sum ? h('span', { class: 'pchip-sum', text: chip.sum }) : null, x);
       x.addEventListener('mousedown', (e) => e.preventDefault());
       x.addEventListener('click', (e) => { e.stopPropagation(); api.removeChip(chip.id); });
       el.addEventListener('mousedown', (e) => e.preventDefault()); // keep the caret where it was
@@ -130,8 +130,37 @@
       const r = s.getRangeAt(0); r.deleteContents(); const tn = document.createTextNode(t); r.insertNode(tn);
       r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); save();
     });
+    // Copy / cut: the browser drops the chips (they are not text), which left
+    // holes in the pasted sentence. Write them as @[name] plus their details.
+    const onCopy = (e) => {
+      const s = getSelection(); if (!s.rangeCount || s.isCollapsed || !inHost(s.anchorNode)) return;
+      const box = h('div'); box.append(s.getRangeAt(0).cloneContents());
+      const picked = [...box.querySelectorAll('.pchip')].map((el) => chips.get(el.dataset.chipId)).filter(Boolean).map((c) => c.chip);
+      if (!picked.length) return;
+      e.preventDefault();
+      const about = o.describe ? picked.map(o.describe).filter(Boolean) : [];
+      e.clipboardData.setData('text/plain', textOf(box) + (about.length ? '\n\nTargets:\n' + about.join('\n') : ''));
+      if (e.type === 'cut') s.deleteFromDocument();
+    };
+    host.addEventListener('copy', onCopy); host.addEventListener('cut', onCopy);
     host.addEventListener('drop', (e) => e.preventDefault());
     host.addEventListener('blur', () => { save(); hideCard(); });
+
+    /** Plain text of a node of the editor, chips written as @[label]. */
+    function textOf(root) {
+      let out = '';
+      const walk = (n) => {
+        for (const k of n.childNodes) {
+          if (k.nodeType === 3) out += k.data.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
+          else if (k.nodeType !== 1) continue;
+          else if (k.classList.contains('pchip')) { const c = chips.get(k.dataset.chipId); if (c) out += `@[${c.chip.label}]`; }
+          else if (k.nodeName === 'BR') out += '\n';
+          else { if ((k.nodeName === 'DIV' || k.nodeName === 'P') && out && !out.endsWith('\n')) out += '\n'; walk(k); }
+        }
+      };
+      walk(root);
+      return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
 
     function insertAtCaret(node) {
       const sp = document.createTextNode('\u00a0');
@@ -162,6 +191,7 @@
         const c = chips.get(id); if (!c) return;
         Object.assign(c.chip, patch);
         const l = c.el.querySelector('.pchip-lbl'); if (l) l.textContent = c.chip.label;
+        const sm = c.el.querySelector('.pchip-sum'); if (sm) sm.textContent = c.chip.sum || '';
         const b = c.el.querySelector('.pchip-n'); if (b && c.chip.badge != null) b.textContent = String(c.chip.badge);
         c.el.classList.toggle('stale', !!(c.chip.detail && c.chip.detail.stale));
         if (cardFor === c.el) showCard(c.el, (o.card && o.card(c.chip)) || defaultCard(c.chip));
@@ -170,20 +200,8 @@
       hasChip: (id) => chips.has(id),
       chip: (id) => (chips.get(id) || {}).chip,
       getChips: () => [...host.querySelectorAll('.pchip')].map((el) => chips.get(el.dataset.chipId)).filter(Boolean).map((c) => c.chip),
-      getText() {
-        let out = '';
-        const walk = (n) => {
-          for (const k of n.childNodes) {
-            if (k.nodeType === 3) out += k.data.replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
-            else if (k.nodeType !== 1) continue;
-            else if (k.classList.contains('pchip')) { const c = chips.get(k.dataset.chipId); if (c) out += `@[${c.chip.label}]`; }
-            else if (k.nodeName === 'BR') out += '\n';
-            else { if ((k.nodeName === 'DIV' || k.nodeName === 'P') && out && !out.endsWith('\n')) out += '\n'; walk(k); }
-          }
-        };
-        walk(host);
-        return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-      },
+      getText: () => textOf(host),
+      insertText(t) { api.focus(); document.execCommand('insertText', false, t); save(); },
       setText(t) { host.replaceChildren(document.createTextNode(t || '')); saved = null; },
       clear() { host.replaceChildren(); saved = null; empty(); },
       focus() {

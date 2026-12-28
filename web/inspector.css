@@ -7,9 +7,15 @@
 }
 .zorganic-reticle-label {
   position: fixed; pointer-events: none; z-index: 2147483647;
-  font: 11px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: #3B82F6;
-  padding: 2px 6px; border-radius: 4px; white-space: nowrap; max-width: 70vw; overflow: hidden; text-overflow: ellipsis;
+  font: 11px/1.3 ui-monospace, Menlo, monospace; color: #fff; background: #1D4ED8;
+  padding: 5px 8px; border-radius: 6px; max-width: min(460px, 90vw); box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
 }
+.zorganic-reticle-label b { display: block; font-weight: 700; overflow-wrap: anywhere; }
+.zorganic-reticle-label i { display: block; font-style: normal; opacity: .8; font-size: 10px; margin-top: 2px; }
+/* box model: the borders are the real margins (orange) and paddings (green) */
+.zorganic-box { position: fixed; pointer-events: none; z-index: 2147483644; box-sizing: border-box; border-style: solid; }
+.zorganic-margin { border-color: rgba(251, 146, 60, .35); }
+.zorganic-pad { border-color: rgba(52, 211, 153, .3); }
 .zorganic-pin {
   position: fixed; pointer-events: none; z-index: 2147483645;
   border: 2px solid #F59E0B; border-radius: 4px;

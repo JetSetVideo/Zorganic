@@ -38,7 +38,7 @@ Requires a Rust toolchain that supports edition 2024. On macOS you get the nativ
 ```sh
 cargo run --release                 # open the Zorganic window (everything in one app)
 ./scripts/bundle.sh && open dist/Zorganic.app
-cargo test --release                # 146 #[test] functions: 130 unit (src/) + 16 integration (tests/gauntlet.rs, tests/serve.rs)
+cargo test --release                # 213 #[test] functions: 196 unit (src/) + 17 integration (tests/gauntlet.rs, tests/serve.rs, tests/fleet.rs)
 ```
 
 | Mode | Command |
@@ -76,6 +76,10 @@ write.
 **Claude plan meter** (top bar, every view; also Control room and Settings › Plans & usage): your plan (e.g. *Ultra plan · Max 20×*), the % used of each limit Anthropic meters (5-hour session, weekly all-models, weekly per-model), a countdown to each reset, the tokens actually spent on this machine (Claude Code logs + Hermes sessions) and an estimate of the tokens left. Percent and reset times come from Anthropic's usage endpoint using Claude Code's own login (macOS Keychain or `~/.claude/.credentials.json`); the token goes to curl on stdin, is never logged, never returned to the page, never refreshed by Zorganic. Click the pill for the full card; ↻ Refresh usage asks again (otherwise once a minute).
 
 **🕐 Team** (or click the clock): agents as spheres wrapped in a 24 h calendar ring, with a week grid you click to set hours, timers, templates, shared calendars and spaces, Hierarchy vs Flat organisation, and a team channel. Every agent action goes through one rights gate; see [docs/PHASE3_5_TEAM_AND_SHARES.md](docs/PHASE3_5_TEAM_AND_SHARES.md).
+
+**Z Main page:** a clock with every running agent and subagent (Hermes, Claude Code, relay) turning around your projects, and all plans from top to bottom with their estimated progress. See [docs/HOME.md](docs/HOME.md).
+
+**⚑ Projects:** every folder on this computer and on GitHub, the agents on it, the zones they may change, their goals step by step, and the relay that starts each next step on time. Launch any project from there, inspect elements and copy a precise prompt. See [docs/FLEET.md](docs/FLEET.md).
 
 **◎ Hub** (subscriptions, API keys, websites, Hermes usage per provider/model, machines and the models they run, project asset folders on OneDrive/SSD/drives, GitHub freshness) and **⇄ Duo** (two Hermes agents that talk turn by turn and write into each other's `inbox/`, with pre-written, AI-improvable orders): see [docs/HUB_AND_DUO.md](docs/HUB_AND_DUO.md).
 

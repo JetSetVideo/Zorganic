@@ -183,7 +183,10 @@ impl Server {
             })
             .collect();
         let g = &self.graph;
-        let items = schedule::build(&runs, &self.history, &orders, &self.plans, &|p| g.name_of(p).to_string(), now, from, to);
+        let mut items = schedule::build(&runs, &self.history, &orders, &self.plans, &|p| g.name_of(p).to_string(), now, from, to);
+        items.extend(self.fleet_items(now, from, to));
+        items.extend(crate::game::schedule_items(&self.app.paths.root, now, from, to));
+        items.sort_by(|a, b| a.start.total_cmp(&b.start));
         let parent_of = |id: &str| g.edges.iter().find(|e| e.rel == Rel::Manages && e.to == id && e.from.starts_with("agent:")).map(|e| e.from.clone());
         let team_of = |id: &str| g.edges.iter().find(|e| e.rel == Rel::MemberOf && e.from == id).map(|e| e.to.clone());
         let agents: Vec<Json> = g
@@ -630,7 +633,7 @@ impl Server {
             for e in rd.flatten().filter(|e| e.path().is_dir()) {
                 let d = e.path();
                 let md = std::fs::read_to_string(d.join("prompt.md")).unwrap_or_default();
-                let title = if md.is_empty() { "capture — not sent yet".to_string() } else { md.lines().next().unwrap_or("").trim_start_matches("# Visual prompt — ").to_string() };
+                let title = if md.is_empty() { "capture — not sent yet".to_string() } else { md.lines().find(|l| !l.trim().is_empty() && *l != "# Task").unwrap_or("").trim_start_matches("# Visual prompt — ").chars().take(160).collect() };
                 let to = std::fs::read_to_string(d.join("recipients.txt")).unwrap_or_default();
                 let imgs: Vec<Json> = ["shot.png", "annotated.png"].iter().filter(|f| d.join(f).is_file()).map(|f| Json::str(f)).collect();
                 let answers: Vec<Json> = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|f| f.file_name().to_str().map(String::from)).filter(|f| f.starts_with("answer")).map(Json::Str).collect();

@@ -1,0 +1,55 @@
+/* Game layer: HUD, quests, achievements, pops, confetti; categories and deadlines. */
+.hm-game { display: grid; gap: var(--s2); }
+.gm-hud { padding: 10px 12px; display: grid; gap: 8px; border-radius: var(--r2); }
+.gm-row { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.gm-lvl { display: grid; place-items: center; place-content: center; width: 48px; height: 48px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--next) 70%, #fff), var(--next) 55%, color-mix(in srgb, var(--next) 50%, #000)); color: #111; line-height: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--next) 30%, transparent); }
+.gm-lv { font: 800 20px var(--font); } .gm-lvl .muted { color: #2a2000; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+/* Day: dark amber, so white text reads (5:1 or better) whatever --next is */
+html[data-scheme="day"] .gm-lvl { background: radial-gradient(circle at 35% 30%, #B45309, #92400E 55%, #78350F); color: #fff; }
+html[data-scheme="day"] .gm-lvl .muted { color: #FDECD0; }
+html[data-scheme="day"] .gm-q.ok .gm-qm { background: #065F46; color: #fff; }
+.gm-xp { min-width: 160px; display: grid; gap: 4px; }
+.gm-bar { height: 8px; border-radius: 4px; background: var(--well); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+.gm-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--next), color-mix(in srgb, var(--next) 50%, #fff)); transform-origin: left; transition: transform .6s var(--spring); }
+.gm-streak { display: flex; align-items: baseline; gap: 4px; opacity: .55; } .gm-streak.lit { opacity: 1; }
+.gm-streak b { font: 800 22px var(--font); } .gm-fire { font-size: 20px; filter: grayscale(1); } .gm-streak.lit .gm-fire { filter: none; animation: gm-flick 1.4s ease-in-out infinite; }
+@keyframes gm-flick { 50% { transform: scale(1.12) rotate(-4deg); } }
+.gm-week { display: flex; gap: 3px; align-items: end; }
+.gm-d { display: grid; justify-items: center; gap: 2px; } .gm-d i { width: 10px; height: 22px; border-radius: 3px; background: var(--well); box-shadow: inset 0 0 0 1px var(--line); position: relative; overflow: hidden; }
+.gm-d.on i::after { content: ''; position: absolute; inset: auto 0 0 0; height: calc(20% + 80% * var(--n)); background: var(--done); }
+.gm-d small { font-size: 9px; color: var(--fg3); }
+.gm-nudge { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r1); background: color-mix(in srgb, var(--next) 14%, transparent); border: 1px solid color-mix(in srgb, var(--next) 45%, transparent); animation: gm-breathe 2.4s ease-in-out infinite; }
+.gm-nudge.on { background: color-mix(in srgb, var(--run) 12%, transparent); border-color: color-mix(in srgb, var(--run) 45%, transparent); }
+@keyframes gm-breathe { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--next) 15%, transparent); } }
+.gm-quests, .gm-dls { display: grid; gap: 3px; }
+.gm-dls { padding: 8px 12px; border-radius: var(--r2); }
+.gm-q { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.gm-qm { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--line2); display: grid; place-items: center; font-size: 11px; font-weight: 800; }
+.gm-q.ok .gm-qm { background: var(--done); color: #031; box-shadow: none; } .gm-q.ok .grow { text-decoration: line-through; color: var(--fg3); }
+.gm-qx { color: var(--next); font-weight: 700; }
+.gm-ach { display: flex; gap: 4px; flex-wrap: wrap; }
+.gm-a { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--well); filter: grayscale(1) opacity(.35); font-size: 14px; cursor: help; }
+.gm-a.got { filter: none; background: color-mix(in srgb, var(--next) 18%, var(--well)); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--next) 60%, transparent); }
+.gm-pop { position: fixed; z-index: 9999; transform: translate(-50%, -50%); pointer-events: none; font: 800 22px var(--font); color: var(--next); text-shadow: 0 2px 10px rgba(0, 0, 0, .6); animation: gm-rise 1.4s var(--ease) forwards; white-space: nowrap; }
+.gm-pop.big { font-size: 44px; color: var(--done); } .gm-pop.combo { color: var(--run); font-size: 30px; }
+@keyframes gm-rise { 0% { opacity: 0; transform: translate(-50%, -30%) scale(.6); } 15% { opacity: 1; transform: translate(-50%, -60%) scale(1.1); } 100% { opacity: 0; transform: translate(-50%, -190%) scale(1); } }
+.gm-conf { position: fixed; z-index: 9998; width: 8px; height: 12px; border-radius: 2px; background: hsl(var(--h) 85% 60%); pointer-events: none; animation: gm-burst 1.3s cubic-bezier(.2, .7, .3, 1) forwards; }
+@keyframes gm-burst { to { transform: translate(var(--dx), calc(var(--dy) + 140px)) rotate(var(--r)); opacity: 0; } }
+
+/* clock life */
+
+/* categories, deadlines, priority */
+.gm-cats { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: var(--s2); }
+.gm-catb { box-shadow: inset 3px 0 0 hsl(var(--ch) 65% 58%); }
+.gm-cat { font-size: 10.5px; padding: 1px 7px; border-radius: 9px; background: hsl(var(--ch) 60% 50% / .18); color: hsl(var(--ch) 70% 72%); white-space: nowrap; }
+html[data-scheme="day"] .gm-cat { color: hsl(var(--ch) 60% 32%); }
+.pj { border-top: 2px solid hsl(var(--ch) 60% 55% / .7); }
+.pj.pj-hi { box-shadow: 0 0 0 1px color-mix(in srgb, var(--next) 50%, transparent); }
+.pj-m { display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.pj-e { padding: 0 6px; min-height: 20px; flex: none; }
+.gm-pr { color: var(--next); font-size: 11px; letter-spacing: -1px; }
+.gm-dl { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; background: var(--well); color: var(--fg2); white-space: nowrap; }
+.gm-dl.soon { color: var(--next); } .gm-dl.hot { background: color-mix(in srgb, var(--block) 20%, transparent); color: var(--red-t); }
+.gm-dl.over { background: var(--block); color: #fff; animation: gm-breathe 1.6s infinite; }
+.gm-dlr { display: flex; gap: 8px; align-items: center; min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .gm-nudge, .gm-fire, .gm-dl.over { animation: none !important; } .gm-pop { animation-duration: .01s; } }

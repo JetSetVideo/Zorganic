@@ -283,6 +283,45 @@ pub fn compress_context(prompt: &str) -> String {
     }
 }
 
+/// Owner input: only whitespace and duplicate lines are squeezed before the input; the input is verbatim.
+pub fn compress_light(prompt: &str) -> String {
+    match prompt.rfind(INPUT_MARK) {
+        Some(i) => format!("{}{}", dedupe_lines(&collapse_ws(&prompt[..i])), &prompt[i..]),
+        None => prompt.to_string(),
+    }
+}
+
+/// Where the room history starts: the only part of the context that may be summarised.
+const ROOM_MARK: &str = "\nRecent room:\n";
+
+/// Automatic turns. Role, rules, goal and inbox keep every word (only spacing and
+/// duplicate lines go); the room history is summarised; the machine-written input is
+/// squeezed without touching commands, code blocks or numbering.
+pub fn compress_auto(prompt: &str) -> String {
+    let (ctx, input) = match prompt.rfind(INPUT_MARK) { Some(i) => (&prompt[..i], &prompt[i..]), None => (prompt, "") };
+    let (head, room) = match ctx.find(ROOM_MARK) { Some(i) => (&ctx[..i], &ctx[i..]), None => (ctx, "") };
+    let mut out = squeeze_md(head);
+    if !room.is_empty() {
+        out.push('\n');
+        out.push_str(&truncate_history(&dedupe_lines(&collapse_ws(&strip_md(room))), KEEP_RECENT_LINES / 4, SUMMARY_WORDS));
+    }
+    format!("{out}\n{}\n", squeeze_md(input))
+}
+
+/// Drop bold markers, trailing spaces and blank runs; fenced blocks stay byte for byte.
+pub fn squeeze_md(text: &str) -> String {
+    let (mut out, mut fenced): (Vec<String>, bool) = (Vec::new(), false);
+    for l in text.lines() {
+        if l.trim_start().starts_with("```") { fenced = !fenced; out.push(l.to_string()); continue; }
+        if fenced { out.push(l.to_string()); continue; }
+        let t = l.trim_end();
+        if t.is_empty() { continue; }
+        // `**` can also be a glob or a power inside inline code: leave such lines alone
+        out.push(if t.contains('`') { t.to_string() } else { t.replace("**", "") });
+    }
+    out.join("\n")
+}
+
 /// Readable form of a compressed prompt (legend removed, phrases expanded).
 pub fn decompress(text: &str) -> String {
     let body = match text.strip_prefix("[abbr: ") {
@@ -324,8 +363,17 @@ fn clean_env(cmd: &mut Command) {
 pub fn parse_output(raw: &str) -> (String, String) {
     let raw = raw.replace('\r', "");
     let sid = raw.lines().rev().find_map(|l| l.trim().strip_prefix("session_id:").map(|x| x.trim().to_string())).unwrap_or_default();
-    let text = raw.lines().filter(|l| !l.trim_start().starts_with("session_id:")).collect::<Vec<_>>().join("\n").trim().to_string();
-    (text, sid)
+    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim_start().starts_with("session_id:")).collect();
+    // Hermes prints previews of its edits as `│` blocks: they are not part of the answer.
+    let boxed = |l: &str| l.trim_start().starts_with('│');
+    let (mut keep, mut i): (Vec<&str>, usize) = (Vec::new(), 0);
+    while i < lines.len() {
+        let n = lines[i..].iter().take_while(|l| boxed(l) == boxed(lines[i])).count();
+        if !(boxed(lines[i]) && lines[i..i + n].iter().any(|l| l.contains("@@ -"))) { keep.extend(&lines[i..i + n]); }
+        i += n;
+    }
+    let text = keep.join("\n").trim().to_string();
+    (if text.is_empty() { lines.join("\n").trim().to_string() } else { text }, sid)
 }
 
 fn hermes_turn(prompt: &str, cwd: &Path, provider: &str, model: &str, max_turns: u32, resume: &str) -> Result<(String, String), String> {
@@ -345,6 +393,9 @@ fn hermes_turn(prompt: &str, cwd: &Path, provider: &str, model: &str, max_turns:
         cmd.arg("--in").arg(cwd).current_dir(cwd);
     }
     clean_env(&mut cmd);
+    // Own process group, so a timeout also ends what Hermes started.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     if let Some(mut si) = child.stdin.take() {
         let _ = si.write_all(prompt.as_bytes());
@@ -371,7 +422,8 @@ fn hermes_turn(prompt: &str, cwd: &Path, provider: &str, model: &str, max_turns:
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => {
-            let _ = Command::new("kill").arg(pid.to_string()).status();
+            let target = if cfg!(unix) { format!("-{pid}") } else { pid.to_string() };
+            let _ = Command::new("kill").args(["-TERM", "--", &target]).status();
             Err(format!("timed out after {TURN_TIMEOUT_SECS}s"))
         }
     }
@@ -412,11 +464,29 @@ fn playbook_text(name: &str) -> String {
     crate::playbooks::render_req(&Json::obj(vec![("name", s(name))])).ok().map(|j| str_of(&j, "text").to_string()).unwrap_or_default()
 }
 
+fn rules(m: &Json) -> &'static str {
+    if m.get("push").and_then(Json::as_bool) == Some(true) {
+        "Owner's rules: no destructive deletes, keep originals. After each finished step, check the diff for keys, tokens and private data, commit with a clear message and `git push` to the project's own GitHub remote (never force-push; if the check finds something, do not push and say so)."
+    } else {
+        "Owner's rules: no pushing, no destructive deletes, keep originals, commit only on request."
+    }
+}
+
+/// What a session must have been told: when this changes, it is told again.
+fn identity(m: &Json, a: &Json) -> String {
+    crate::crypto::hex(&crate::crypto::sha256(format!("{}\n{}\n{}", str_of(a, "role"), str_of(m, "goal"), rules(m)).as_bytes()))[..16].to_string()
+}
+
 fn build_prompt(ws: &str, m: &Json, a: &Json, from: &str, input: &str) -> String {
     let me = str_of(a, "name");
+    let inbox = new_inbox(ws, me, num_of(a, "last_turn", 0.0) as u64);
+    let inbox = if inbox.is_empty() { String::new() } else { format!("\nNew inbox files:\n{inbox}") };
+    // A resumed session already holds role, goal and playbook: send only what is new.
+    if !str_of(a, "session_id").is_empty() && str_of(a, "told") == identity(m, a) {
+        return format!("{me}, continue with the same role and goal. {}\n{inbox}\nInput from {from}:\n{input}\n", rules(m));
+    }
     let others: Vec<String> = agents(m).iter().map(|x| str_of(x, "name").to_string()).filter(|n| n != me).collect();
-    let mut p = String::new();
-    p.push_str(&format!("You are {me}, one Hermes agent terminal in the Zorganic workspace \"{}\".\n", str_of(m, "title")));
+    let mut p = format!("You are {me}, one Hermes agent terminal in the Zorganic workspace \"{}\".\n", str_of(m, "title"));
     if !str_of(a, "role").is_empty() {
         p.push_str(&format!("Role: {}\n", str_of(a, "role")));
     }
@@ -427,20 +497,21 @@ fn build_prompt(ws: &str, m: &Json, a: &Json, from: &str, input: &str) -> String
             ws_dir(ws).join("inbox").display()
         ));
     }
-    p.push_str(&format!("Your inbox: {}. Owner's rules: no pushing, no destructive deletes, keep originals, commit only on request.\n", inbox_dir(ws, me).display()));
+    p.push_str(&format!("Your inbox: {}. {}\n", inbox_dir(ws, me).display(), rules(m)));
+    // A dispatch sends the goal as its first input: do not pay for the same text twice.
+    if !str_of(m, "goal").is_empty() && str_of(m, "goal").trim() != input.trim() {
+        p.push_str(&format!("Goal of this workspace: {}\nIdeas from the owner arrive as new inputs while you work; fold them into the plan.\n", str_of(m, "goal")));
+    }
     if str_of(a, "session_id").is_empty() {
         let pb = playbook_text(str_of(a, "playbook"));
         if !pb.is_empty() {
             p.push_str(&format!("\nPlaybook:\n{pb}\n"));
         }
     }
-    let inbox = new_inbox(ws, me, num_of(a, "last_turn", 0.0) as u64);
-    if !inbox.is_empty() {
-        p.push_str(&format!("\nNew inbox files:\n{inbox}"));
-    }
+    p.push_str(&inbox);
     let r = room(ws, m);
-    if !r.is_empty() && others.len() > 0 {
-        p.push_str(&format!("\nRecent room:\n{r}\n"));
+    if !r.is_empty() && !others.is_empty() {
+        p.push_str(&format!("{ROOM_MARK}{r}\n"));
     }
     p.push_str(&format!("\nInput from {from}:\n{input}\n"));
     p
@@ -468,6 +539,198 @@ fn enqueue(ws: &str, name: &str, from: &str, text: &str) {
     }
 }
 
+/// Sender name of machine-written inputs (playbooks, default goals, continue prompts).
+const AUTO_FROM: &str = "zorganic";
+/// Input of an automatic turn when nothing else is waiting.
+const CONTINUE: &str = "Keep going: open docs/agent-plan.md, tick what you finished, add what you discovered, and do the next unchecked item now (make real changes, run and verify them). End with STATUS: continue while items are open, and with STATUS: done only when none is.";
+/// Automatic turns before a fresh session starts: the plan file carries the state, the history is not paid for again.
+const SESSION_TURNS: f64 = 4.0;
+/// Automatic turns without any change to the plan or the repo before a run counts as stuck.
+const STUCK_TURNS: f64 = 2.0;
+const RETRY_AFTER_S: u64 = 60;
+
+/// Does the reply end with `STATUS: done`?
+pub fn says_done(reply: &str) -> bool {
+    reply.lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim().trim_end_matches(['*', '`', '.', ' ']).ends_with("STATUS: done"))
+}
+
+/// Checklist of docs/agent-plan.md: open items, and how many are ticked. `- [!]` (blocked) is neither.
+#[derive(Debug, Default, PartialEq)]
+pub struct PlanFile { pub open: Vec<String>, pub ticked: usize }
+
+pub fn parse_plan(text: &str) -> PlanFile {
+    let (mut p, mut fenced) = (PlanFile::default(), false);
+    for l in text.lines().map(str::trim) {
+        if l.starts_with("```") { fenced = !fenced; }
+        if fenced { continue; }
+        let body = l.strip_prefix(['-', '*', '+']).or_else(|| l.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| l.starts_with(|c: char| c.is_ascii_digit())));
+        let Some(b) = body.map(str::trim_start) else { continue };
+        if let Some(x) = b.strip_prefix("[ ]") { p.open.push(x.trim().chars().take(120).collect()); }
+        else if b.starts_with("[x]") || b.starts_with("[X]") { p.ticked += 1; }
+    }
+    p
+}
+fn plan_file(cwd: &Path) -> PlanFile { parse_plan(&fs::read_to_string(cwd.join("docs/agent-plan.md")).unwrap_or_default()) }
+
+/// Fingerprint of the work: plan text plus git state. None outside a git repo.
+fn work_mark(cwd: &Path) -> Option<String> {
+    let git = |args: &[&str]| Command::new("git").arg("-C").arg(cwd).args(["-c", "core.fsmonitor=false"]).args(args).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+    let mut all = git(&["status", "--porcelain"])?;
+    all.extend(git(&["rev-parse", "HEAD"]).unwrap_or_default());
+    all.extend(git(&["diff", "--numstat"]).unwrap_or_default());
+    all.extend(fs::read(cwd.join("docs/agent-plan.md")).unwrap_or_default());
+    Some(crate::crypto::hex(&crate::crypto::sha256(&all)))
+}
+
+/// Judge a successful turn of a keep-going run (pure): sets done/done_why, or `ask` for the next turn.
+fn judge(m: &mut Json, plan: &PlanFile, claimed: bool, mark: Option<String>, auto_turn: bool) {
+    set(m, "plan_open", Json::Num(plan.open.len() as f64));
+    set(m, "plan_done", Json::Num(plan.ticked as f64));
+    set(m, "fails", Json::Num(0.0));
+    set(m, "ask", s(""));
+    let finish = |m: &mut Json, why: &str| { set(m, "done", Json::Bool(true)); set(m, "done_why", s(why)); };
+    if claimed && plan.open.is_empty() {
+        if plan.ticked > 0 { return finish(m, "plan complete"); }
+        // No checklist at all: ask for one once, then believe the agent.
+        if m.get("asked_plan").and_then(Json::as_bool) == Some(true) { return finish(m, "no plan"); }
+        set(m, "asked_plan", Json::Bool(true));
+        set(m, "ask", s("You said done, but docs/agent-plan.md has no checklist. Write it with `- [x]` for what you did and `- [ ]` for what this goal still needs, then do the open items."));
+    } else if claimed {
+        let first = plan.open.iter().take(5).map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n");
+        set(m, "ask", s(&format!("You said done, but {} items in docs/agent-plan.md are still open:\n{first}\nDo the next one now. If one cannot be done, mark it `- [!] blocked: reason`.", plan.open.len())));
+    }
+    let Some(mark) = mark else { return };
+    let same = if auto_turn && str_of(m, "mark") == mark { num_of(m, "same", 0.0) + 1.0 } else { 0.0 };
+    set(m, "same", Json::Num(same));
+    set(m, "mark", s(&mark));
+    if same >= STUCK_TURNS { finish(m, "stuck"); }
+}
+
+// ── automatic turns per project and day: <data>/turns.json {day, n: {path: count}} ──
+static TURNS: Mutex<()> = Mutex::new(());
+fn turns_file() -> PathBuf { root().parent().map(|p| p.join("turns.json")).unwrap_or_else(|| root().join("turns.json")) }
+fn today() -> String { let l = crate::clock::local(now()); format!("{:04}-{:02}-{:02}", l.year, l.month, l.day) }
+pub fn auto_turns_today() -> BTreeMap<String, u32> {
+    let Some(j) = read_json(&turns_file()).filter(|j| str_of(j, "day") == today()) else { return BTreeMap::new() };
+    match j.get("n") { Some(Json::Obj(kv)) => kv.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0) as u32)).collect(), _ => BTreeMap::new() }
+}
+fn count_auto_turn(path: &str) {
+    let _g = TURNS.lock();
+    let mut n = auto_turns_today();
+    *n.entry(path.to_string()).or_default() += 1;
+    write_json(&turns_file(), &Json::obj(vec![("day", s(&today())), ("n", Json::Obj(n.into_iter().map(|(k, v)| (k, Json::Num(v as f64))).collect()))]));
+}
+
+// ── what the dispatcher needs to know about runs ──
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome { Done, Unfinished, Stopped }
+
+fn flag(m: &Json, k: &str) -> bool { m.get(k).and_then(Json::as_bool) == Some(true) }
+fn all_meta() -> Vec<Json> { fs::read_dir(root()).into_iter().flatten().flatten().filter_map(|e| read_json(&e.path().join("ws.json"))).collect() }
+fn is_busy(ws: &str) -> bool { let pre = format!("{}/", safe(ws)); rt().lock().map(|g| g.busy.keys().any(|k| k.starts_with(&pre))).unwrap_or(false) }
+
+/// How a run ended (pure). None = it still has work and turns left.
+fn outcome(m: &Json, stopped: bool) -> Option<Outcome> {
+    if stopped || flag(m, "archived") { Some(Outcome::Stopped) }
+    else if flag(m, "done") { Some(if str_of(m, "done_why") == "stuck" { Outcome::Unfinished } else { Outcome::Done }) }
+    else if num_of(m, "keep", 0.0) < 1.0 { Some(Outcome::Unfinished) }
+    else { None }
+}
+
+/// Routine runs that ended since the last call, each reported once.
+pub fn settled() -> Vec<(String, Outcome)> {
+    let mut out = Vec::new();
+    for m in all_meta().into_iter().filter(|m| !str_of(m, "rid").is_empty() && !flag(m, "settled")) {
+        let ws = str_of(&m, "id");
+        if is_busy(ws) { continue; }
+        if let Some(o) = outcome(&m, stopped(ws)) {
+            update(ws, |m| set(m, "settled", Json::Bool(true)));
+            out.push((str_of(&m, "rid").to_string(), o));
+        }
+    }
+    out
+}
+
+/// Routine ids whose current run has not been settled yet.
+pub fn open_rids() -> Vec<String> {
+    all_meta().iter().filter(|m| !flag(m, "settled")).map(|m| str_of(m, "rid").to_string()).filter(|r| !r.is_empty()).collect()
+}
+
+/// Unfinished runs nobody works on (restart, daily limit, project locked meanwhile): (workspace, folder).
+/// Only runs created with `resume`: older workspaces never start by themselves.
+pub fn resumable() -> Vec<(String, String)> {
+    let mut v: Vec<Json> = all_meta().into_iter().filter(|m| flag(m, "resume") && outcome(m, stopped(str_of(m, "id"))).is_none() && !is_busy(str_of(m, "id"))).collect();
+    v.sort_by(|a, b| num_of(a, "created", 0.0).total_cmp(&num_of(b, "created", 0.0)));
+    v.iter().map(|m| (str_of(m, "id").to_string(), str_of(m, "path").to_string())).collect()
+}
+pub fn resume(ws: &str) {
+    let Some(name) = meta(ws).and_then(|m| agents(&m).first().map(|a| str_of(a, "name").to_string())) else { return };
+    if let Some((from, text)) = keep_going(ws) { enqueue(ws, &name, &from, &text); }
+}
+
+/// One automatic turn, if the workspace allows it. Stops on STOP, on budget 0, or after `STATUS: done`.
+fn keep_going(ws: &str) -> Option<(String, String)> {
+    let m = meta(ws)?;
+    if outcome(&m, stopped(ws)).is_some() { return None; }
+    let path = str_of(&m, "path");
+    // Locked meanwhile, or today's turns are used: the dispatcher resumes it later.
+    if !crate::projmeta::may_agents_edit(path) || !root().parent().is_none_or(|r| crate::game::day_allows(r, path)) { return None; }
+    update(ws, |m| set(m, "keep", Json::Num(num_of(m, "keep", 0.0) - 1.0)));
+    let ask = str_of(&m, "ask");
+    Some((AUTO_FROM.into(), if ask.is_empty() { CONTINUE.into() } else { ask.to_string() }))
+}
+
+/// Agents that are in a turn right now, for the main page clock.
+pub struct Running {
+    pub ws: String,
+    pub name: String,
+    pub path: String,
+    pub goal: String,
+    pub color: String,
+    pub started: u64,
+    pub since: u64,
+    pub queued: usize,
+    pub keep: u32,
+    pub turns: u32,
+    pub plan_open: u32,
+    pub plan_done: u32,
+}
+
+/// Every dispatched workspace agent that is busy or still has turns left.
+pub fn running() -> Vec<Running> {
+    let (busy, queue) = rt().lock().map(|g| (g.busy.clone(), g.queue.iter().map(|(k, q)| (k.clone(), q.len())).collect::<BTreeMap<_, _>>())).unwrap_or_default();
+    let mut out = Vec::new();
+    for e in fs::read_dir(root()).into_iter().flatten().flatten() {
+        let Some(m) = read_json(&e.path().join("ws.json")) else { continue };
+        if m.get("archived").and_then(Json::as_bool) == Some(true) {
+            continue;
+        }
+        let ws = str_of(&m, "id").to_string();
+        for a in agents(&m) {
+            let name = str_of(&a, "name").to_string();
+            let k = key(&ws, &name);
+            let Some(since) = busy.get(&k) else { continue };
+            out.push(Running {
+                path: str_of(&a, "cwd").to_string(),
+                goal: str_of(&m, "goal").to_string(),
+                color: str_of(&a, "color").to_string(),
+                started: num_of(&m, "created", *since as f64) as u64,
+                since: *since,
+                queued: *queue.get(&k).unwrap_or(&0),
+                keep: num_of(&m, "keep", 0.0).max(0.0) as u32,
+                turns: num_of(&a, "turns", 0.0) as u32,
+                plan_open: num_of(&m, "plan_open", 0.0) as u32,
+                plan_done: num_of(&m, "plan_done", 0.0) as u32,
+                ws: ws.clone(),
+                name,
+            });
+        }
+    }
+    out
+}
+
+pub fn now_s() -> u64 { now() }
+
 fn worker(ws: &str, name: &str) {
     let k = key(ws, name);
     loop {
@@ -479,22 +742,55 @@ fn worker(ws: &str, name: &str) {
                     Some(j)
                 }
                 None => {
-                    g.busy.remove(&k);
-                    None
+                    // Keep going: no idea is waiting, so the agent takes the next step itself.
+                    match keep_going(ws) {
+                        Some(j) => {
+                            g.busy.insert(k.clone(), now());
+                            Some(j)
+                        }
+                        None => {
+                            g.busy.remove(&k);
+                            None
+                        }
+                    }
                 }
             }
         };
         let Some((from, text)) = job else { return };
-        run_turn(ws, name, &from, &text);
+        // A run that keeps going gets one more try of the same input after a pause.
+        if !run_turn(ws, name, &from, &text) && meta(ws).is_some_and(|m| num_of(&m, "keep_full", 0.0) > 0.0) {
+            for _ in 0..RETRY_AFTER_S { if stopped(ws) { break; } std::thread::sleep(Duration::from_secs(1)); }
+            if !stopped(ws) && !run_turn(ws, name, &from, &text) { update(ws, |m| set(m, "keep", Json::Num(0.0))); }
+        }
     }
 }
 
-fn run_turn(ws: &str, name: &str, from: &str, input: &str) {
-    let Some(m) = meta(ws) else { return };
-    let Some(a) = agent(&m, name).cloned() else { return };
+/// A new idea reopens a finished or failed run with its full keep-going budget.
+/// Done when the idea is processed, so a turn that ends meanwhile cannot cancel it.
+fn reopen(m: &mut Json) {
+    let full = num_of(m, "keep_full", 0.0);
+    set(m, "done", Json::Bool(false));
+    set(m, "same", Json::Num(0.0));
+    if full > 0.0 { set(m, "keep", Json::Num(full)); }
+}
+
+/// One Hermes turn. False = it failed.
+fn run_turn(ws: &str, name: &str, from: &str, input: &str) -> bool {
+    if from == "owner" { update(ws, reopen); }
+    let Some(m) = meta(ws) else { return true };
+    let Some(mut a) = agent(&m, name).cloned() else { return true };
+    let auto_turn = from != "owner";
+    if from == AUTO_FROM {
+        count_auto_turn(str_of(&m, "path"));
+        // The plan file holds the state, so a long run can drop its history now and then.
+        if num_of(&a, "in_session", 0.0) >= SESSION_TURNS && num_of(&m, "plan_open", 0.0) > 0.0 { set(&mut a, "session_id", s("")); set(&mut a, "in_session", Json::Num(0.0)); }
+    }
     let prompt = build_prompt(ws, &m, &a, from, input);
-    let compress_on = a.get("compress").and_then(Json::as_bool).unwrap_or(false);
-    let sent = if compress_on { compress_context(&prompt) } else { prompt.clone() };
+    // Compression policy: an explicit per-agent setting wins; otherwise automatic
+    // turns (continue prompts, routines, agent→agent) are compressed hard and the
+    // owner's own words only lightly (context squeezed, their text verbatim).
+    let compress_on = a.get("compress").and_then(Json::as_bool).unwrap_or(true);
+    let sent = if !compress_on { prompt.clone() } else if auto_turn { compress_auto(&prompt) } else { compress_light(&prompt) };
     let mut e_in = entry("in", from, name, input);
     set(&mut e_in, "tok_before", Json::Num(tokens(&prompt) as f64));
     set(&mut e_in, "tok_after", Json::Num(tokens(&sent) as f64));
@@ -507,22 +803,34 @@ fn run_turn(ws: &str, name: &str, from: &str, input: &str) {
     let secs = now().saturating_sub(started);
     match res {
         Err(e) => {
+            // Continue in a new session: the old one may be half-written.
+            update_agent(ws, name, |a| { if num_of(a, "in_session", 0.0) == 0.0 || e.starts_with("timed out") { set(a, "session_id", s("")); } });
             let mut x = entry("err", name, from, &e);
             set(&mut x, "secs", Json::Num(secs as f64));
             append_log(ws, name, x);
+            false
         }
         Ok((reply, sid)) => {
             let mut x = entry("out", name, from, &reply);
             set(&mut x, "secs", Json::Num(secs as f64));
             append_log(ws, name, x);
+            let num_after = num_of(&a, "in_session", 0.0) + 1.0;
             update_agent(ws, name, |a| {
                 if !sid.is_empty() {
                     set(a, "session_id", s(&sid));
                 }
+                set(a, "told", s(&identity(&m, a)));
+                set(a, "in_session", Json::Num(num_after));
                 set(a, "last_turn", Json::Num(started as f64));
                 set(a, "turns", Json::Num(num_of(a, "turns", 0.0) + 1.0));
             });
+            if num_of(&m, "keep_full", 0.0) > 0.0 {
+                let (plan, mark) = (plan_file(&cwd), work_mark(&cwd));
+                update(ws, |m| judge(m, &plan, says_done(&reply), mark, auto_turn));
+            }
+            crate::projmeta::touch(str_of(&m, "path"));
             route_mentions(ws, name, &reply);
+            true
         }
     }
 }
@@ -576,7 +884,7 @@ fn new_agent(i: usize, spec: Option<&Json>, default_cwd: &str) -> Json {
         ("role", s(&g("role"))),
         ("playbook", s(&g("playbook"))),
         ("max_turns", Json::Num(spec.map(|j| num_of(j, "max_turns", DEFAULT_MAX_TURNS as f64)).unwrap_or(DEFAULT_MAX_TURNS as f64))),
-        ("compress", Json::Bool(spec.and_then(|j| j.get("compress")).and_then(Json::as_bool).unwrap_or(false))),
+        ("compress", spec.and_then(|j| j.get("compress")).filter(|v| matches!(v, Json::Bool(_))).cloned().unwrap_or(Json::Null)),
         ("session_id", s("")),
         ("turns", Json::Num(0.0)),
         ("pending", Json::Arr(vec![])),
@@ -588,6 +896,9 @@ fn create(body: &Json) -> Result<Json, String> {
     let cwd = if path.is_empty() { std::env::var("HOME").unwrap_or_default() } else { path.to_string() };
     if !Path::new(&cwd).is_dir() {
         return Err(format!("not a folder: {cwd}"));
+    }
+    if !path.is_empty() && !crate::projmeta::may_agents_edit(path) {
+        return Err("this project is locked: turn its green light on first".into());
     }
     let specs: Vec<Json> = match body.get("agents") { Some(Json::Arr(a)) => a.clone(), _ => vec![] };
     let n = (num_of(body, "count", specs.len().max(1) as f64) as usize).clamp(1, MAX_AGENTS);
@@ -610,6 +921,12 @@ fn create(body: &Json) -> Result<Json, String> {
         ("budget", Json::Num(DEFAULT_BUDGET as f64)),
         ("used", Json::Num(0.0)),
         ("agents", Json::Arr(list.clone())),
+        ("goal", s(str_of(body, "goal"))),
+        ("keep", Json::Num(num_of(body, "keep", 0.0).clamp(0.0, 50.0))),
+        ("keep_full", Json::Num(num_of(body, "keep", 0.0).clamp(0.0, 50.0))),
+        ("push", Json::Bool(body.get("push").and_then(Json::as_bool).unwrap_or(false))),
+        ("rid", s(str_of(body, "rid"))),
+        ("resume", Json::Bool(num_of(body, "keep", 0.0) >= 1.0)),
     ]);
     for a in &list {
         let _ = fs::create_dir_all(inbox_dir(&id, str_of(a, "name")));
@@ -617,7 +934,9 @@ fn create(body: &Json) -> Result<Json, String> {
     write_json(&ws_dir(&id).join("ws.json"), &m);
     let opener = str_of(body, "opener");
     if !opener.trim().is_empty() {
-        enqueue(&id, str_of(&list[0], "name"), "owner", opener);
+        // "by" is set by the dispatcher: that text is a playbook or default goal, not the owner typing.
+        let from = if str_of(body, "by") == "queue" { AUTO_FROM } else { "owner" };
+        enqueue(&id, str_of(&list[0], "name"), from, opener);
     }
     Ok(m)
 }
@@ -834,6 +1153,99 @@ mod tests {
         let c = compress(t);
         assert!(tokens(&c) < tokens(t)); // legend only used when it pays off
         assert_eq!(decompress(&c), "Title\n\nplease send the message about the agent\nsame line that is long enough\nitem about it\nok\nok");
+    }
+
+    #[test]
+    fn owner_input_is_verbatim_and_auto_is_smaller() {
+        let room: String = (0..30).map(|i| format!("Ada: message number {i} about one of the functions that was changed today\n")).collect();
+        let ctx = format!("You are Ada.\nOwner's rules: no pushing, no destructive deletes.\n\nRecent room:\n{room}");
+        let owner = format!("{ctx}\nInput from owner:\n**Keep   this** exactly\n");
+        assert!(compress_light(&owner).ends_with("\nInput from owner:\n**Keep   this** exactly\n"));
+        let auto = format!("{ctx}\nInput from zorganic:\nPlease make sure you continue\n");
+        assert!(tokens(&compress_auto(&auto)) < tokens(&compress_light(&auto)));
+    }
+
+    #[test]
+    fn auto_compression_never_touches_rules_or_code() {
+        let goal: String = (0..60).map(|i| format!("Goal line {i} with enough words to be summarised\n")).collect();
+        let rules = "Owner's rules: no pushing, no destructive deletes, keep originals, commit only on request.";
+        let code = "```sh\nfor f in **/*.rs; do\n    wc -l \"$f\"\ndone\n```";
+        let c = compress_auto(&format!("You are Ada.\n{rules}\n{goal}\nInput from zorganic:\n1. **Run** this:\n{code}\n2. Then `git log -20 --stat`\n"));
+        assert!(c.contains(rules));
+        assert!(c.contains("Goal line 0 with enough words to be summarised"));
+        assert!(c.contains(code));
+        assert!(c.contains("1. Run this:") && c.contains("2. Then `git log -20 --stat`"));
+    }
+
+    #[test]
+    fn done_only_as_closing_line() {
+        assert!(says_done("All good.\nSTATUS: done\n"));
+        assert!(says_done("**STATUS: done**"));
+        assert!(!says_done("I will write STATUS: done when the plan is empty.\nNext: tests."));
+    }
+
+    #[test]
+    fn plan_items_are_counted() {
+        let p = parse_plan("- [x] a\n- [ ] b\n  * [ ] c\n1. [ ] d\n- [!] blocked: e\n```\n- [ ] in code\n```\n- plain");
+        assert_eq!((p.open.len(), p.ticked), (3, 1));
+    }
+
+    #[test]
+    fn done_is_believed_only_when_the_plan_agrees() {
+        let run = || Json::obj(vec![("keep", Json::Num(5.0))]);
+        let (open, full, none) = (parse_plan("- [x] a\n- [ ] b"), parse_plan("- [x] a"), parse_plan("just text"));
+        let mut m = run();
+        judge(&mut m, &open, true, None, true);
+        assert!(outcome(&m, false).is_none() && str_of(&m, "ask").contains("- b"));
+        judge(&mut m, &full, true, None, true);
+        assert_eq!(outcome(&m, false), Some(Outcome::Done));
+        let mut m = run();
+        judge(&mut m, &none, true, None, true);
+        assert!(outcome(&m, false).is_none());
+        judge(&mut m, &none, true, None, true);
+        assert_eq!(outcome(&m, false), Some(Outcome::Done));
+    }
+
+    #[test]
+    fn a_run_that_changes_nothing_is_stuck() {
+        let mut m = Json::obj(vec![("keep", Json::Num(9.0))]);
+        let open = parse_plan("- [ ] b");
+        for _ in 0..3 { judge(&mut m, &open, false, Some("same".into()), true); }
+        assert_eq!(outcome(&m, false), Some(Outcome::Unfinished));
+    }
+
+    #[test]
+    fn edit_previews_are_not_part_of_the_reply() {
+        let (t, sid) = parse_output("│ a.py\n│ @@ -0,0 +1 @@\n│ +STATUS: done\nAll good.\n│ a │ table │\nsession_id: 42");
+        assert_eq!((t.as_str(), sid.as_str()), ("All good.\n│ a │ table │", "42"));
+    }
+
+    #[test]
+    fn a_changed_role_is_told_again() {
+        let m = Json::obj(vec![("title", s("x")), ("goal", s("GOAL")), ("agents", Json::Arr(vec![]))]);
+        let mut a = Json::obj(vec![("name", s("Ada")), ("role", s("ROLE1")), ("session_id", s("1"))]);
+        let id = identity(&m, &a);
+        set(&mut a, "told", s(&id));
+        let p = build_prompt("none", &m, &a, "owner", "idea");
+        assert!(!p.contains("GOAL") && p.contains("no destructive deletes") && p.ends_with("idea\n"));
+        set(&mut a, "role", s("ROLE2"));
+        assert!(build_prompt("none", &m, &a, AUTO_FROM, "go").contains("ROLE2"));
+    }
+
+    #[test]
+    fn an_idea_reopens_a_finished_run() {
+        let mut m = Json::obj(vec![("done", Json::Bool(true)), ("keep", Json::Num(0.0)), ("keep_full", Json::Num(6.0))]);
+        reopen(&mut m);
+        assert_eq!(m.get("done").and_then(Json::as_bool), Some(false));
+        assert_eq!(num_of(&m, "keep", 0.0), 6.0);
+    }
+
+    #[test]
+    fn dispatched_goal_is_sent_once() {
+        let m = Json::obj(vec![("title", s("x")), ("goal", s("Do the UNIQUE thing")), ("agents", Json::Arr(vec![]))]);
+        let a = Json::obj(vec![("name", s("Ada"))]);
+        assert_eq!(build_prompt("none", &m, &a, AUTO_FROM, "Do the UNIQUE thing").matches("UNIQUE").count(), 1);
+        assert_eq!(build_prompt("none", &m, &a, "owner", "an idea").matches("UNIQUE").count(), 1);
     }
 
     #[test]

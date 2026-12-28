@@ -47,9 +47,11 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_PORT: u16 = 7171;
 
 mod ext;
+mod fleet;
+mod home;
 use ext::{run_rec, run_rec_from, run_rec_json};
 const INDEX_HTML: &str = include_str!("../web/index.html");
-const ASSETS: [(&str, &str, &str); 40] = [
+const ASSETS: [(&str, &str, &str); 51] = [
     ("/docs.css", "text/css; charset=utf-8", include_str!("../web/docs.css")),
     ("/telemetry.css", "text/css; charset=utf-8", include_str!("../web/telemetry.css")),
     ("/files.css", "text/css; charset=utf-8", include_str!("../web/files.css")),
@@ -89,6 +91,17 @@ const ASSETS: [(&str, &str, &str); 40] = [
     ("/panels.js", "text/javascript; charset=utf-8", include_str!("../web/panels.js")),
     ("/terminal.js", "text/javascript; charset=utf-8", include_str!("../web/terminal.js")),
     ("/terminal.css", "text/css; charset=utf-8", include_str!("../web/terminal.css")),
+    ("/home.js", "text/javascript; charset=utf-8", include_str!("../web/home.js")),
+    ("/dispatch.js", "text/javascript; charset=utf-8", include_str!("../web/dispatch.js")),
+    ("/dispatch.css", "text/css; charset=utf-8", include_str!("../web/dispatch.css")),
+    ("/schemes.css", "text/css; charset=utf-8", include_str!("../web/schemes.css")),
+    ("/game.js", "text/javascript; charset=utf-8", include_str!("../web/game.js")),
+    ("/game.css", "text/css; charset=utf-8", include_str!("../web/game.css")),
+    ("/clock.css", "text/css; charset=utf-8", include_str!("../web/clock.css")),
+    ("/routines.js", "text/javascript; charset=utf-8", include_str!("../web/routines.js")),
+    ("/home.css", "text/css; charset=utf-8", include_str!("../web/home.css")),
+    ("/fleet.js", "text/javascript; charset=utf-8", include_str!("../web/fleet.js")),
+    ("/fleet.css", "text/css; charset=utf-8", include_str!("../web/fleet.css")),
     ("/panels.css", "text/css; charset=utf-8", include_str!("../web/panels.css")),
 ];
 const FAVICON: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#0B0F19'/><path d='M9 9h14L9 23h14' stroke='#06B6D4' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>";
@@ -116,6 +129,14 @@ pub struct ServeOptions {
     pub paths: Paths,
     pub persist: bool,
     pub native: bool,
+}
+
+/// Where the targets of a prompt live in the source.
+#[derive(Clone, Default)]
+struct Located {
+    places: Vec<Vec<crate::prompt::Place>>,
+    sources: Vec<ai::Snippet>,
+    terms: Vec<String>,
 }
 
 struct AiJob {
@@ -166,6 +187,10 @@ pub struct Server {
     ai_rx: Receiver<AiJob>,
     procs: Procs,
     projects_dir: Option<PathBuf>,
+    /// Goals, the relay and the agents it runs.
+    crew: fleet::Crew,
+    /// Last source search of the prompt composer (it repaints while typing).
+    located: Option<(u64, Instant, Located)>,
 }
 
 /// Presence only: `find-generic-password` without `-w` never returns the
@@ -405,6 +430,10 @@ fn build(opts: ServeOptions) -> Result<(Server, TcpListener), String> {
         crate::hub::init(&data_root);
         crate::playbooks::init(&data_root);
         crate::term::init(&data_root);
+        crate::game::start(&data_root);
+        // Warm the GitHub ownership check now, so projects that are not mine
+        // start locked (role readonly) instead of green until Projects is opened.
+        let _ = crate::projmeta::status(&data_root, false);
     }
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -546,6 +575,8 @@ impl Server {
             ai_rx,
             procs: Procs::default(),
             projects_dir,
+            crew: fleet::Crew::load(&root, persist),
+            located: None,
         };
         s.key_present = s.app.cfg.ai.provider != ai::Provider::Off && keychain_has(s.app.cfg.ai.provider.id());
         s.save_graph();
@@ -608,8 +639,16 @@ impl Server {
             n += 1;
             self.on_ai(job);
         }
+        n += self.fleet_tick();
         for (id, code) in self.procs.poll() {
             let (project, task) = self.procs.get(id).map(|p| (p.project.clone(), p.task.clone())).unwrap_or_default();
+            if let Some(repo) = project.strip_prefix("clone:") {
+                crate::sources::cached(&self.app.paths.root, true);
+                let user = self.user.clone();
+                let (what, st) = if code == 0 { (format!("cloned {repo}"), "ok") } else { (format!("could not clone {repo}"), "error") };
+                self.emit(Event::sys("agent:network", &user, "GitHub", &what, &task, "work on it from this computer", st));
+                continue;
+            }
             let place = self.graph.name_of(&project).to_string();
             let user = self.user.clone();
             self.emit(Event::sys("agent:network", &user, &place, &format!("dev server `{task}` exited with code {code}"), "process group", "a stopped server means the preview is gone", if code == 0 || code == -1 { "info" } else { "warn" }));
@@ -797,6 +836,47 @@ impl Server {
                 r.status = code;
                 r
             }
+            ("GET", "/api/home") => self.home(),
+            ("GET", "/api/game") => Response::json(crate::game::get(&self.app.paths.root, unix_now() as f64).to_pretty()),
+            ("GET", "/api/sync") => Response::json(crate::sync::status(&self.app.paths.root).to_pretty()),
+            ("POST", "/api/sync") => match crate::sync::set_config(&self.app.paths.root, &body()) { Ok(j) => Response::json(j.to_pretty()), Err(e) => Response::error(400, &e) },
+            ("POST", "/api/game/agent") => match crate::game::agent_save(&self.app.paths.root, &body()) { Ok(j) => Response::json(j.to_pretty()), Err(e) => Response::error(400, &e) },
+            ("GET", "/api/game/changes") => Response::json(crate::game::changes(&self.app.paths.root, req.param("path").unwrap_or(""), unix_now() as f64).to_pretty()),
+            ("POST", "/api/game/routine/save") | ("POST", "/api/game/routine/toggle") | ("POST", "/api/game/routine/remove") | ("POST", "/api/game/routine/run") | ("POST", "/api/game/routine/restore") | ("POST", "/api/game/routine/here") => match crate::game::routine_req(&self.app.paths.root, req.path.rsplit('/').next().unwrap_or(""), &body(), unix_now() as f64) {
+                Ok(j) => Response::json(j.to_pretty()),
+                Err(e) => Response::error(400, &e),
+            },
+            ("GET", "/api/game/thumb") => Response::json(crate::game::thumb(req.param("path").unwrap_or("")).to_pretty()),
+            ("POST", "/api/game/queue/add") | ("POST", "/api/game/queue/remove") | ("POST", "/api/game/queue/set") => match crate::game::queue_req(&self.app.paths.root, req.path.rsplit('/').next().unwrap_or(""), &body()) {
+                Ok(j) => Response::json(j.to_pretty()),
+                Err(e) => Response::error(400, &e),
+            },
+            ("POST", "/api/game/project") => match crate::game::set_project(&self.app.paths.root, &body()) {
+                Ok(j) => Response::json(j.to_pretty()),
+                Err(e) => Response::error(400, &e),
+            },
+            ("GET", "/api/fleet") => self.fleet_get(),
+            ("GET", "/api/fleet/tree") => self.fleet_tree(req),
+            ("GET", "/api/fleet/log") => self.fleet_log(req),
+            ("GET", "/api/fleet/diff") => self.fleet_diff(req),
+            ("POST", "/api/fleet/goal") => self.fleet_goal(&body()),
+            ("POST", "/api/fleet/act") => self.fleet_act(&body()),
+            ("POST", "/api/fleet/settings") => self.fleet_settings(&body()),
+            ("POST", "/api/fleet/launch") => self.fleet_launch(&body()),
+            ("POST", "/api/fleet/clone") => self.fleet_clone(&body()),
+            ("GET", "/api/hub/next") => {
+                let mut j = crate::hub::next_work(unix_now() as f64);
+                let mut items = self.fleet_next();
+                if let Some(Json::Arr(v)) = j.get("items") {
+                    items.extend(v.iter().cloned());
+                }
+                if let Json::Obj(kv) = &mut j {
+                    kv.retain(|(k, _)| k != "items" && k != "next");
+                    kv.push(("next".into(), items.first().cloned().unwrap_or(Json::Null)));
+                    kv.push(("items".into(), Json::Arr(items)));
+                }
+                Response::json(j.to_pretty())
+            }
             (m, p) if p.starts_with("/api/hub/") => {
                 let param = |k: &str| req.param(k).map(String::from);
                 let (code, text) = crate::hub::route(m, p, &param, &body());
@@ -831,7 +911,8 @@ impl Server {
             ("POST", "/api/procs/stop") => self.proc_stop(&body()),
             ("POST", "/api/preview") => self.preview_set(&body()),
             ("POST", "/api/snap") => self.snap(&body()),
-            ("POST", "/api/prompt") => self.prompt(&body()),
+            ("POST", "/api/prompt") => self.prompt(&body(), false),
+            ("POST", "/api/prompt/preview") => self.prompt(&body(), true),
             ("POST", "/api/prompt/ask") => self.prompt_ask_many(&body()),
             ("GET", "/api/prompts") => Response::json(self.prompts_list().to_pretty()),
             ("GET", "/api/prompts/image") => self.prompt_image(req),
@@ -1585,7 +1666,32 @@ impl Server {
         Response::json(Json::obj(vec![("status", Json::Str(git(&path, &["status", "--short"]))), ("diffstat", Json::Str(git(&path, &["diff", "--stat", "HEAD"]))), ("head", Json::Str(git(&path, &["log", "--oneline", "-1"])))]).to_pretty())
     }
 
-    fn prompt(&mut self, j: &Json) -> Response {
+    /// Search the project for the places that draw `elements`; the answer is
+    /// kept for a minute because the composer asks again on every pause.
+    fn locate_sources(&mut self, path: &Path, elements: &[Json]) -> Located {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut h);
+        elements.iter().for_each(|e| mesh::compact(e).hash(&mut h));
+        let key = h.finish();
+        if let Some((k, t, l)) = &self.located {
+            if *k == key && t.elapsed() < Duration::from_secs(60) {
+                return l.clone();
+            }
+        }
+        let files = project_files(path);
+        let terms = element_terms(elements);
+        let places = crate::prompt::locate(&files, path, elements);
+        // The word search only helps for targets without a certain place.
+        let sources = if terms.is_empty() || places.iter().all(|p| !p.is_empty()) { Vec::new() } else { ai::retrieve(&files, &terms, 8) };
+        let l = Located { places, sources, terms };
+        self.located = Some((key, Instant::now(), l.clone()));
+        l
+    }
+
+    /// Compose the precise prompt. `dry` returns the text only; otherwise the
+    /// bundle (prompt.md + pictures) is written and sent to the agents.
+    fn prompt(&mut self, j: &Json, dry: bool) -> Response {
         let s = |k: &str| j.get(k).and_then(Json::as_str).unwrap_or("").to_string();
         let project = s("project");
         let to = if s("to").is_empty() { "agent:uiux".to_string() } else { s("to") };
@@ -1593,14 +1699,13 @@ impl Server {
             return Response::error(400, "unknown recipient");
         }
         let proj = if project.is_empty() { None } else { self.project(&project).ok() };
-        let elements = match j.get("elements") {
+        let elements: Vec<Json> = match j.get("elements") {
             Some(Json::Arr(v)) => v.iter().take(12).cloned().collect(),
             _ => Vec::new(),
         };
-        let terms = element_terms(&elements);
-        let sources = match &proj {
-            Some((_, path, _, _)) if !terms.is_empty() => ai::retrieve(&project_files(path), &terms, 8),
-            _ => Vec::new(),
+        let found = match &proj {
+            Some((_, path, _, _)) if !elements.is_empty() => self.locate_sources(&path.clone(), &elements),
+            _ => Located::default(),
         };
         let (git_status, git_diff) = proj.as_ref().map(|(_, p, _, _)| (summarize_status(&git(p, &["status", "--short"])), git(p, &["diff", "--shortstat", "HEAD"]))).unwrap_or_default();
         let stamp = format!("{}-{}", crate::config::format_utc(unix_now()).replace([' ', ':'], "").replace("UTC", ""), self.mesh.last_seq() + 1);
@@ -1609,14 +1714,18 @@ impl Server {
             Some(d) => d,
             None => self.app.paths.root.join("prompts").join(&stamp),
         };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return Response::error(500, &format!("prompt folder: {e}"));
-        }
-        let mut images = Vec::new();
-        for (k, f) in [("shot", "shot.png"), ("annotated", "annotated.png")] {
-            if let Some(png) = http::png_data_url(&s(k)) {
-                if std::fs::write(dir.join(f), png).is_ok() {
-                    images.push(f);
+        let mut images: Vec<String> = Vec::new();
+        if dry {
+            images.extend(["annotated.png", "shot.png"].iter().map(|f| dir.join(f)).find(|p| p.is_file()).map(|p| p.display().to_string()));
+        } else {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                return Response::error(500, &format!("prompt folder: {e}"));
+            }
+            for (k, f) in [("shot", "shot.png"), ("annotated", "annotated.png")] {
+                if let Some(png) = http::png_data_url(&s(k)) {
+                    if std::fs::write(dir.join(f), png).is_ok() {
+                        images.push(dir.join(f).display().to_string());
+                    }
                 }
             }
         }
@@ -1624,24 +1733,34 @@ impl Server {
             Some(Json::Arr(v)) => v.iter().filter_map(|c| Some(format!("[{}] {}", c.get("level")?.as_str()?, c.get("text")?.as_str()?))).collect(),
             _ => Vec::new(),
         };
-        let me = self.graph.name_of(&self.user).to_string();
-        let md = prompt_markdown(&PromptInput {
-            who: format!("{me} ({})", self.user),
-            to: mesh::persona(&to).map_or(to.clone(), |p| format!("{} ({to})", p.name)),
+        let root = proj.as_ref().map(|p| format!("{}/", p.1.display())).unwrap_or_default();
+        let sources: Vec<(String, u32, String)> = found.sources.iter().map(|x| (x.path.strip_prefix(&root).unwrap_or(&x.path).to_string(), x.line, x.text.clone())).collect();
+        let md = crate::prompt::markdown(&crate::prompt::PromptInput {
+            who: self.graph.name_of(&self.user).to_string(),
+            to: mesh::persona(&to).map_or_else(|| self.graph.name_of(&to).to_string(), |p| p.name.to_string()),
             when: crate::config::format_utc(unix_now()),
             project: proj.as_ref().map(|(n, p, _, _)| format!("{n} — {}", p.display())).unwrap_or_else(|| "(none)".into()),
             page: j.get("page").cloned().unwrap_or(Json::Null),
             note: s("note"),
             why: s("why"),
             elements: &elements,
+            places: &found.places,
             sources: &sources,
             git_status: &git_status,
             git_diff: &git_diff,
             console: &console,
             images: &images,
-            dir: &dir,
         });
         let md = format!("{md}{}", learn::prompt_block(&self.feedback, &to));
+        let mut out = vec![
+            ("markdown", Json::str(&md)),
+            ("places", Json::Arr(found.places.iter().map(|v| Json::Arr(v.iter().map(crate::prompt::Place::to_json).collect())).collect())),
+            ("sources", Json::Arr(found.sources.iter().map(|s| Json::obj(vec![("path", Json::str(&s.path)), ("line", Json::Num(s.line as f64)), ("text", Json::str(&s.text))])).collect())),
+            ("terms", Json::Arr(found.terms.iter().map(|t| Json::str(t)).collect())),
+        ];
+        if dry {
+            return Response::json(Json::obj(out).to_pretty());
+        }
         if let Err(e) = std::fs::write(dir.join("prompt.md"), &md) {
             return Response::error(500, &format!("write prompt.md: {e}"));
         }
@@ -1649,7 +1768,7 @@ impl Server {
         let place = proj.as_ref().map_or("preview".to_string(), |(n, _, _, _)| n.clone());
         let what = if s("note").is_empty() { "visual prompt".to_string() } else { s("note").chars().take(160).collect() };
         let why = if s("why").is_empty() { "the owner pointed at this on screen".to_string() } else { s("why") };
-        let how = format!("inspector: {} element(s), {} image(s), {} source matches", elements.len(), images.len(), sources.len());
+        let how = format!("inspector: {} target(s), {} image(s)", elements.len(), images.len());
         let mut recipients = vec![to.clone()];
         if let Some(Json::Arr(v)) = j.get("also") {
             for r in v.iter().filter_map(Json::as_str).take(15) {
@@ -1662,15 +1781,8 @@ impl Server {
         for r in &recipients {
             self.emit(Event::sys(&user, r, &place, &what, &how, &why, "info").payload(Json::obj(vec![("bundle", Json::Str(dir.to_string_lossy().into_owned()))])));
         }
-        Response::json(
-            Json::obj(vec![
-                ("dir", Json::Str(dir.to_string_lossy().into_owned())),
-                ("markdown", Json::Str(md)),
-                ("sources", Json::Arr(sources.iter().map(|s| Json::obj(vec![("path", Json::str(&s.path)), ("line", Json::Num(s.line as f64)), ("text", Json::str(&s.text))])).collect())),
-                ("terms", Json::Arr(terms.iter().map(|t| Json::str(t)).collect())),
-            ])
-            .to_pretty(),
-        )
+        out.push(("dir", Json::Str(dir.to_string_lossy().into_owned())));
+        Response::json(Json::obj(out).to_pretty())
     }
 
     fn ai_config(&mut self, j: &Json) -> Response {
@@ -1951,104 +2063,6 @@ pub fn project_files(root: &Path) -> Vec<(u32, PathBuf)> {
         }
     }
     out
-}
-
-pub struct PromptInput<'a> {
-    pub who: String,
-    pub to: String,
-    pub when: String,
-    pub project: String,
-    pub page: Json,
-    pub note: String,
-    pub why: String,
-    pub elements: &'a [Json],
-    pub sources: &'a [ai::Snippet],
-    pub git_status: &'a str,
-    pub git_diff: &'a str,
-    pub console: &'a [String],
-    pub images: &'a [&'a str],
-    pub dir: &'a Path,
-}
-
-/// The visual prompt as Markdown: the 7 Ws first, then the evidence.
-pub fn prompt_markdown(p: &PromptInput) -> String {
-    let s = |j: &Json, k: &str| j.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    let nums = |j: &Json, k: &str, sep: &str| match j.get(k) {
-        Some(Json::Arr(v)) => v.iter().filter_map(Json::as_f64).map(|n| format!("{n}")).collect::<Vec<_>>().join(sep),
-        _ => String::new(),
-    };
-    let mut md = String::new();
-    md.push_str(&format!("# Visual prompt — {}\n\n", if p.note.is_empty() { "(no note)" } else { &p.note }));
-    md.push_str(&format!("- **WHO**: {}\n- **TO**: {}\n- **WHEN**: {}\n", p.who, p.to, p.when));
-    md.push_str(&format!("- **WHERE**: {} · page `{}` “{}” · viewport {} @{}x\n", p.project, s(&p.page, "url"), s(&p.page, "title"), nums(&p.page, "viewport", "×"), p.page.get("dpr").and_then(Json::as_f64).unwrap_or(1.0)));
-    md.push_str(&format!("- **WHAT**: {}\n", if p.note.is_empty() { "see the marked elements" } else { &p.note }));
-    if !p.why.is_empty() {
-        md.push_str(&format!("- **WHY**: {}\n", p.why));
-    }
-    let imgs = if p.images.is_empty() { "none".to_string() } else { p.images.iter().map(|i| p.dir.join(i).display().to_string()).collect::<Vec<_>>().join(", ") };
-    md.push_str(&format!("- **HOW**: {} marked element(s); images: {imgs}\n\n", p.elements.len()));
-    for (i, e) in p.elements.iter().enumerate() {
-        md.push_str(&format!("## Element #{} — `{}`\n\n", i + 1, s(e, "selector")));
-        let id = if s(e, "id").is_empty() { String::new() } else { format!(" · id `{}`", s(e, "id")) };
-        let classes = match e.get("classes") {
-            Some(Json::Arr(c)) if !c.is_empty() => format!(" · classes `{}`", c.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" ")),
-            _ => String::new(),
-        };
-        md.push_str(&format!("- tag `{}`{id}{classes}\n", s(e, "tag")));
-        if let Some(Json::Arr(c)) = e.get("components") {
-            if !c.is_empty() {
-                md.push_str(&format!("- components: {}\n", c.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" ‹ ")));
-            }
-        }
-        if !s(e, "text").is_empty() {
-            md.push_str(&format!("- text: “{}”\n", s(e, "text")));
-        }
-        md.push_str(&format!("- box (CSS px x,y,w,h): {} · clicked at {}\n", nums(e, "rect", ","), nums(e, "point", ",")));
-        if let Some(Json::Obj(st)) = e.get("styles") {
-            let kv: Vec<String> = st.iter().filter_map(|(k, v)| v.as_str().filter(|v| !v.is_empty() && !matches!(*v, "none" | "normal" | "auto")).map(|v| format!("{k}: {v}"))).collect();
-            md.push_str(&format!("- computed: {}\n", kv.join("; ")));
-        }
-        if let Some(Json::Obj(a)) = e.get("attrs") {
-            if !a.is_empty() {
-                md.push_str(&format!("- attributes: {}\n", a.iter().map(|(k, v)| format!("{k}=\"{}\"", v.as_str().unwrap_or(""))).collect::<Vec<_>>().join(" ")));
-            }
-        }
-        if let Some(c) = e.get("canvas") {
-            md.push_str(&format!("- canvas {}×{} px, clicked at local {}\n", nums(c, "width", ""), nums(c, "height", ""), nums(c, "local", ",")));
-            if c.get("width").is_none() {
-                md.push_str(&format!("- canvas size {}\n", mesh::compact(c)));
-            }
-        }
-        if let Some(pk) = e.get("pick").filter(|p| !matches!(p, Json::Null)) {
-            md.push_str(&format!("- app pick (`__ZORGANIC_PICK__`): `{}`\n", mesh::compact(pk)));
-        }
-        md.push('\n');
-    }
-    md.push_str("## Source candidates\n\n");
-    if p.sources.is_empty() {
-        md.push_str("(no match in the project files for the element's id, classes, components or text)\n\n");
-    } else {
-        for sn in p.sources {
-            md.push_str(&format!("- `{}:{}` — {}\n", sn.path, sn.line, sn.text));
-        }
-        md.push('\n');
-    }
-    md.push_str("## Working tree (uncommitted changes, summarised)\n\n```\n");
-    md.push_str(if p.git_status.trim().is_empty() { "(clean or not a git repo)\n" } else { p.git_status });
-    if !p.git_diff.trim().is_empty() {
-        md.push('\n');
-        md.push_str(p.git_diff);
-    }
-    md.push_str("```\n\n");
-    if !p.console.is_empty() {
-        md.push_str("## Page console\n\n```\n");
-        for l in p.console.iter().rev().take(15).rev() {
-            md.push_str(l);
-            md.push('\n');
-        }
-        md.push_str("```\n");
-    }
-    md
 }
 
 const ASK_SYSTEM: &str = "You are the Zorganic visual-prompt assistant. The user pointed at elements of their running app (screenshot attached, with their drawings). Use the element parameters and the source candidates to say exactly which file and lines to change and how. Be concrete and brief.";

@@ -5,12 +5,13 @@
     await Z.refreshState();
     await Z.refreshGraph();
     await Z.poll();
-    let v = 'control';
-    try { v = localStorage.getItem('zorganic.view') || v; } catch (e) { /* storage disabled */ }
+    // A new window opens on the main page; a reload stays where it was.
+    let v = 'home';
+    try { v = sessionStorage.getItem('zorganic.view') || v; } catch (e) { /* storage disabled */ }
     // Deep link: #view=hub (used by the design swarm's screenshot script and bookmarks).
     const deep = /(?:^#|&)view=([a-z]+)/.exec(location.hash || '');
     if (deep) v = deep[1];
-    if (!Z.views[v]) v = 'control';
+    if (!Z.views[v]) v = 'home';
     Z.clickDepth = 0;
     Z.go(v);
     setInterval(Z.poll, 1500);

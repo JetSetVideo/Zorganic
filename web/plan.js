@@ -406,16 +406,17 @@
   }
 
   // ── top-bar NEXT: the next agent work (GET /api/hub/next) ──
-  const whoName = (id) => { try { return Z.nameOf ? Z.nameOf(id) || id : id; } catch { return id; } };
+  const whoName = (id) => { try { const p = Z.personas && Z.personas.get(id); return (p && p.short) || String((Z.nameOf && Z.nameOf(id)) || id).replace(/^\w+:/, ''); } catch { return id; } };
   function nextText(item, nowSec) {
     if (!item) return { lead: 'Idle', rest: 'nothing scheduled' };
     const who = whoName(item.who), where = item.project ? ' · ' + whoName(item.project) : '';
+    if (!item.running && item.start <= nowSec) return { lead: item.kind === 'plan' ? 'Planned' : '▶ Next', rest: `${who} · ${item.what}${where}` };
     if (item.running) return { lead: '▶ Now', rest: `${who} · ${item.what}${where}` };
     return { lead: '▶ Next', rest: `${who} · ${item.what}${where} · in ${dur(item.start - nowSec)}` };
   }
   function mountNextWork() {
     const slot = Z.$('#plan-pill'); if (!slot || Z.$('#next-work')) return;
-    const btn = h('button', { id: 'next-work', class: 'next-work', type: 'button', 'data-c': 'Shell/Next', onclick: () => Z.go && Z.go('calendar') });
+    const btn = h('button', { id: 'next-work', class: 'next-work', type: 'button', 'data-c': 'Shell/Next', onclick: () => Z.go && Z.go(P.next && P.next.next && P.next.next.kind === 'goal' ? 'fleet' : 'calendar') });
     slot.before(btn);
     P.painters.add(() => {
       const d = P.next, item = d && d.next;

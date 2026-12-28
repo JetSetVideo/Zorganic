@@ -201,7 +201,7 @@ fn visual_prompt_carries_element_code_and_changes() {
     let (st, r) = call(&mut srv, "POST", "/api/prompt", body);
     assert_eq!(st, 200, "{r:?}");
     let md = s(&r, "markdown");
-    for want in ["**WHO**", "**TO**: Full-Stack Programmer", "**WHERE**: demo", "**WHAT**: make the title bigger", "**WHY**: players miss it", "h1#hero-title", "font-size: 18px", "[error] boom", "main.ts:1"] {
+    for want in ["# Task\n\nmake the title bigger", "to Full-Stack Programmer", "**Project**: demo", "**Why**: players miss it", "h1#hero-title", "font-size: 18px", "[error] boom", "**Drawn in**: `src/main.ts:1`"] {
         assert!(md.contains(want), "missing {want} in\n{md}");
     }
     let dir = PathBuf::from(s(&r, "dir"));

@@ -91,6 +91,8 @@ mod tests {
         let x = 3u64.wrapping_mul(7);
         assert_eq!(thread_allocations(), mid, "pure arithmetic must not allocate ({x})");
         assert!(total_allocations() >= thread_allocations());
-        assert!(peak_bytes() >= live_bytes());
+        // Other test threads allocate meanwhile: read live first, let peak catch up.
+        let live = live_bytes();
+        assert!((0..1000).any(|_| { std::thread::yield_now(); peak_bytes() >= live }));
     }
 }

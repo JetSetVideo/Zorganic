@@ -309,7 +309,7 @@ Z.go = function go(view, opts = {}) {
   Z.$('#top-extra').replaceChildren();
   const v = Z.$('#view'); v.replaceChildren(); v.dataset.c = 'View/' + def.title; v.className = 'view-' + view;
   Z.track('reach', view, 'go');
-  try { localStorage.setItem('zorganic.view', view); } catch (e) { /* storage disabled */ }
+  try { sessionStorage.setItem('zorganic.view', view); } catch (e) { /* storage disabled */ }
   // panels rise in (motion.css); keyboard switches stay instant
   if (!opts.instant) { v.classList.add('v-enter'); clearTimeout(Z.enterT); Z.enterT = setTimeout(() => v.classList.remove('v-enter'), 700); }
   Promise.resolve(def.render()).catch((e) => { console.error(e); Z.status(def.title + ': ' + e.message, 'warn'); });

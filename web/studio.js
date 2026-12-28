@@ -22,6 +22,7 @@
     live: { on: false, shapes: [], undo: [], redo: [], k: 1, px: 1, uw: 1, uh: 1, canvas: null },
     agents: null, learn: null, to: null, bundle: null, bundleSig: '', asks: null, cmp: [], savedCount: null,
     ed: null, ui: null, ro: null, capPz: null, lastPort: null,
+    places: new Map(), exact: null, exactSig: '', exactT: 0, autoInspect: false,
   };
 
   const projects = () => T.projects || [];
@@ -45,7 +46,7 @@
   window.addEventListener('message', (e) => {
     if (e.origin !== ORIGIN || !e.data || e.data.source !== 'zorganic-inspector') return;
     const m = e.data;
-    if (m.type === 'zorganic:ready') { T.ready = true; T.page = m.page; T.console = []; T.pins = 0; T.loadId++; staleElements(); if (T.inspecting) send({ type: 'inspect', on: true }); paintBar(); paintTabs(); }
+    if (m.type === 'zorganic:ready') { T.ready = true; if (T.autoInspect) { T.autoInspect = false; T.inspecting = true; } T.page = m.page; T.console = []; T.pins = 0; T.loadId++; staleElements(); if (T.inspecting) startInspect(); paintBar(); paintTabs(); }
     else if (m.type === 'zorganic:picked') { T.pins = m.n; T.page = m.page; pickChip(m); Z.track('inspect', m.element.selector, 'picked'); paintBar(); }
     else if (m.type === 'zorganic:console') { T.console.push(m.entry); if (T.console.length > 50) T.console.shift(); paintBar(); }
     else if (m.type === 'zorganic:inspect-off') { T.inspecting = false; paintBar(); }
@@ -54,32 +55,99 @@
   });
   function elementLabel(el) {
     const last = String(el.selector || el.tag || 'element').split(' > ').pop().replace(/:nth-of-type\(\d+\)/g, '');
-    let l = last.length > 30 ? last.slice(0, 29) + '…' : last;
+    // What a person would call it: component and its text, else a clean selector.
+    const comp = (el.components || [])[0], said = String(el.own_text || (el.attrs || {})['aria-label'] || '').replace(/[[\]]/g, '').slice(0, 24).trim();
+    const neat = last.replace(/\.[A-Za-z0-9-]+_([A-Za-z0-9-]+)__[\w-]{5}\b/g, '.$1');
+    let l = comp ? `${comp} ${said ? `“${said}”` : '› ' + neat}` : neat;
+    if (l.length > 46) l = l.slice(0, 45) + '…';
     const used = new Set(T.ed.getChips().map((c) => c.label)); let i = 2; const b = l;
     while (used.has(l)) l = `${b} (${i++})`;
     return l;
   }
   function pickChip(m) {
-    T.ed.addChip({ id: `el:${T.loadId}:${m.n}`, kind: 'element', label: elementLabel(m.element), badge: m.n, detail: Object.assign({ n: m.n, loadId: T.loadId }, m.element) });
+    const id = `el:${T.loadId}:${m.n}`, have = T.ed.chip(id), label = have ? have.label : elementLabel(m.element);
+    T.ed.addChip({ id, kind: 'element', label, badge: m.n, sum: params(m.element).slice(0, 3).map((p) => p.short).join(' · '), detail: Object.assign({ n: m.n, loadId: T.loadId }, m.element, { label }) });
+  }
+
+  // ── parameters of a target, as tags: name, value, and a short form for the chip ──
+  const toHex = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?/.exec(c || ''); return !m || m[4] === '0' ? '' : '#' + [1, 2, 3].map((i) => Number(m[i]).toString(16).padStart(2, '0')).join('') + (m[4] ? ` ${Math.round(m[4] * 100)}%` : ''); };
+  const BORING = new Set(['', 'none', 'normal', 'auto', '0px', 'static', 'visible', 'relative', 'start', 'fill', 'all 0s ease 0s', 'all', 'matrix(1, 0, 0, 1, 0, 0)']);
+  function params(d) {
+    const s = d.styles || {}, out = [];
+    const add = (name, value, short, color) => { if (value && !BORING.has(value)) out.push({ name, value, short: short || value, color }); };
+    if (d.rect) add('size', `${d.rect[2]}×${d.rect[3]} px`, `${d.rect[2]}×${d.rect[3]}`);
+    if (d.media) { if (d.media.bytes) add('weight', Z.bytes(d.media.bytes)); if (d.media.width) add('natural size', `${d.media.width}×${d.media.height}`); add('fit', d.media.fit); }
+    if (d.own_text || !d.media) { add('font-size', s['font-size']); add('font-weight', s['font-weight'] === '400' ? '' : s['font-weight']); }
+    const col = toHex(s.color); if (d.own_text || (d.text && !d.media)) add('color', col, col, col);
+    const bg = toHex(s['background-color']); add('background', bg, bg, bg);
+    add('display', s.display === 'block' ? '' : s.display); add('position', s.position);
+    for (const k of ['flex-direction', 'align-items', 'justify-content', 'gap', 'padding', 'margin', 'border-radius', 'box-shadow', 'z-index', 'transform']) add(k, k === 'flex-direction' && s[k] === 'row' ? '' : s[k]);
+    if (s.border && !s.border.startsWith('0px')) add('border', s.border);
+    if (s.opacity !== '1') add('opacity', s.opacity);
+    if (d.own_text) { add('line-height', s['line-height']); add('font-family', (s['font-family'] || '').split(',')[0].replace(/"/g, '')); }
+    for (const [k, v] of Object.entries(d.props || {}).slice(0, 6)) add('prop ' + k, String(v));
+    return out;
+  }
+  /** One line per target, used when a part of the prompt is copied by hand. */
+  function describeChip(c) {
+    const d = c.detail || {};
+    if (c.kind === 'note') return `- @[${c.label}]: ${d.text || '(empty note)'}`;
+    if (c.kind !== 'element') return '';
+    const at = T.places.get(c.id);
+    return `- @[${c.label}]: ${at && at[0] ? `${at[0].path}:${at[0].line}; ` : ''}selector ${d.selector}; ${params(d).map((p) => `${p.name} ${p.value}`).join('; ')}`;
+  }
+  const elementChips = () => T.ed.getChips().filter((c) => c.kind === 'element');
+  function paintTargets() {
+    const box = T.ui && T.ui.targets; if (!box) return;
+    const cs = elementChips();
+    box.replaceChildren(...cs.map((c) => {
+      const at = T.places.get(c.id), p0 = at && at[0], ps = params(c.detail);
+      return h('div', { class: 'tg card' + (c.detail.stale ? ' stale' : ''), 'data-c': 'Studio/Target' },
+        h('div', { class: 'tg-head' }, h('span', { class: 'pchip-n', text: String(c.badge) }), h('button', { class: 'tg-name', type: 'button', title: 'show it in the preview', text: c.label, onclick: () => onChipClick(c) }),
+          h('span', { class: 'tg-src mono' + (p0 ? '' : ' muted'), title: at && at.length ? at.map((x) => `${x.path}:${x.line} — ${x.why}`).join('\n') : '', text: p0 ? `${p0.path.split('/').slice(-2).join('/')}:${p0.line}` : at ? 'source not found' : 'finding the source…' })),
+        h('div', { class: 'tg-tags' }, ...ps.map((p) => h('button', { class: 'ptag', type: 'button', title: `${p.name}: ${p.value} — click to write “change it to …” in the prompt`, onclick: () => T.ed.insertText(` @[${c.label}] ${p.name} from ${p.value} to `) },
+          p.color ? h('i', { class: 'ptag-c', style: `background:${p.color.split(' ')[0]}` }) : null, h('span', { class: 'ptag-k', text: p.name }), h('span', { class: 'ptag-v', text: p.value })))));
+    }));
+    box.classList.toggle('hidden', !cs.length);
   }
   function staleElements() { for (const c of T.ed.getChips()) if (c.kind === 'element' && c.detail.loadId !== T.loadId && !c.detail.stale) T.ed.updateChip(c.id, { detail: Object.assign({}, c.detail, { stale: true }) }); }
 
   // ───────────────────────────── project controls ─────────────────────────────
   async function refreshProjects() { T.projects = await Z.api('/api/projects'); return T.projects; }
-  async function startDev() {
+  const pathOf = () => (current() || { props: {} }).props.path;
+  /** Start a project's page and show it here. Used by every “Launch” button. */
+  async function startDev({ inspect = false, external = false, cmd, path } = {}) {
+    const id = T.project;
     try {
-      await Z.api('/api/procs', { project: T.project, task: 'dev' });
-      Z.status('dev server starting…', 'live');
-      for (let i = 0; i < 120; i++) { // up to 60 s for build + serve
-        await new Promise((r) => setTimeout(r, 500));
-        const ps = await Z.api('/api/procs'); const p = ps.find((x) => x.project === T.project && x.status === 'running');
-        renderLog(ps.find((x) => x.project === T.project));
-        if (!p) { Z.status('dev server exited — see the log', 'warn'); break; }
-        if (p.port) { try { await Z.api('/api/preview', { port: p.port, project: T.project }); reloadPreview(); openExternal(p.port); Z.status(`previewing :${p.port} — also opened in your browser`, 'ok'); break; } catch (e) { /* not listening yet */ } }
+      const r = await Z.api('/api/fleet/launch', Object.assign({ path: path || pathOf() }, cmd !== undefined ? { cmd } : {}));
+      Z.status(`starting ${Z.nameOf(id)}…`, 'live');
+      for (let i = 0, port = r.port; i < 180; i++) { // up to 90 s for build + serve
+        if (!port) {
+          await new Promise((ok) => setTimeout(ok, 500));
+          const ps = (await Z.api('/api/procs')).filter((x) => x.project === id), p = ps.find((x) => x.status === 'running');
+          renderLog(ps[0]);
+          if (!p) { Z.toast(`${Z.nameOf(id)} stopped before it was ready — see Dev server output`, 'error'); const log = Z.$('.devlog-wrap'); if (log) log.open = true; break; }
+          port = p.port; if (!port) continue;
+        }
+        try { await Z.api('/api/preview', { port, project: id }); T.lastPort = port; } catch (e) { await new Promise((ok) => setTimeout(ok, 500)); continue; }
+        if (T.project !== id) return; // the owner moved on to another project
+        T.autoInspect = inspect; reloadPreview(); if (external) openExternal(port);
+        Z.status(`previewing ${Z.nameOf(id)} on :${port}`, 'ok'); break;
       }
-    } catch (e) { Z.status(e.message, 'warn'); }
+    } catch (e) { Z.toast(e.message, 'warn', 8000); }
     await paintTop();
   }
+  /** Launch any project folder, open it in Studio and switch Inspect on. */
+  Z.launch = async function launch(path, opts = {}) {
+    let id;
+    try { id = (await Z.api('/api/fleet/launch', Object.assign({ path }, opts.cmd !== undefined ? { cmd: opts.cmd } : {}))).project; } catch (e) { Z.toast(e.message, 'warn', 8000); return false; }
+    await Promise.all([Z.refreshGraph(), refreshProjects()]); // a folder launched for the first time just got its id
+    T.project = id; try { localStorage.setItem('zorganic.studio', id); } catch (e) { /* storage disabled */ }
+    T.cur = 'live';
+    Z.go('studio');
+    await startDev({ inspect: true, path });
+    return true;
+  };
   // Open the running dev server in the system browser too (xdg-open / open via the core).
   const EXTERNAL_HOST = 'http://127.0.0.1:';
   function openExternal(port, host = EXTERNAL_HOST) { return Z.api('/api/hub/open', { path: host + port }).catch((e) => Z.status('browser: ' + e.message, 'warn')); }
@@ -109,16 +177,22 @@
     await refreshProjects();
     const p = current(); const bar = Z.$('#studio-controls'); if (!bar || !p) return;
     const running = (p.procs || []).find((x) => x.status === 'running');
+    const cmd = h('button', { class: 'chip ghost', type: 'button', text: '⚙ command', title: 'set the command that starts this project', onclick: () => editCommand(cmd) });
     const port = h('input', { type: 'text', size: 5, placeholder: 'port', value: p.dev_port || '', 'aria-label': 'port to attach' });
     bar.replaceChildren(
-      h('span', { class: 'wl', text: 'RIGHTS' }), h('span', { class: 'mono', title: 'your rights on this project (from the graph)', text: p.my_rights }),
-      running ? h('button', { class: 'btn', text: '■ Stop dev', onclick: stopDev })
-        : h('button', { class: 'btn primary', disabled: !(p.props.tasks || []).includes('dev') || p.dev_port_open || null, title: (p.props.tasks || []).includes('dev') ? `deno task dev in ${p.props.path}` : 'this project has no dev task', text: '▶ Start dev', onclick: startDev }),
+      running ? h('button', { class: 'btn', text: '■ Stop', title: 'stop the dev server', onclick: stopDev })
+        : h('button', { class: 'btn primary', title: `start ${p.name} and show it below`, text: '▶ Launch', onclick: () => startDev() }),
       h('span', { class: 'wl', text: 'OR ATTACH' }), port, h('button', { class: 'btn', text: 'Attach', title: 'preview a server that is already running', onclick: () => attach(port.value) }),
       p.dev_port_open ? h('span', { class: 'chip ok-text', text: `:${p.dev_port} is up` }) : null,
       (running && running.port) || p.dev_port_open ? h('button', { class: 'btn', text: '↗ Open in browser', title: 'open the dev server in your system browser', onclick: () => openExternal((running && running.port) || p.dev_port) }) : null,
-      h('button', { class: 'btn', text: '✓ Verify', title: 'the swarm checks this project step by step', onclick: () => Z.verify(T.project) }));
+      h('button', { class: 'btn', text: '✓ Verify', title: 'the swarm checks this project step by step', onclick: () => Z.verify(T.project) }), running ? null : cmd);
     renderLog(running || (p.procs || [])[0]);
+  }
+
+  function editCommand(btn) {
+    const inp = h('input', { type: 'text', class: 'mono', size: 34, maxlength: 400, placeholder: 'e.g. node server/index.js — empty = automatic', 'aria-label': 'launch command' });
+    const form = h('form', { class: 'row gap', onsubmit: (e) => { e.preventDefault(); startDev({ cmd: inp.value.trim() }); } }, inp, h('button', { class: 'btn', type: 'submit', text: 'Save and launch' }));
+    btn.replaceWith(form); inp.focus();
   }
 
   // ───────────────────────────── ink engine (vector) ─────────────────────────────
@@ -301,7 +375,7 @@
     bar.replaceChildren(
       h('span', { class: 'wl', text: 'WHERE' }), h('span', { class: 'mono small grow ellip', title: T.page ? T.page.url : '', text: T.page ? `dev server :${port} (via inspector proxy :${Z.previewPort}) · “${T.page.title}” · ${T.page.viewport.join('×')}` : (port ? 'loading…' : 'no preview — start or attach a dev server') }),
       h('button', { class: 'chip', type: 'button', text: '⟳', title: 'reload preview', 'aria-label': 'reload preview', onclick: reloadPreview }),
-      h('button', { class: 'chip' + (T.inspecting ? ' on' : ''), type: 'button', 'aria-pressed': String(T.inspecting), disabled: !T.ready || null, text: '⌖ Inspect', title: 'point at elements (I) — each pick becomes a chip in the prompt; Esc stops', onclick: toggleInspect }),
+      h('button', { class: 'chip' + (T.inspecting ? ' on' : ''), type: 'button', 'aria-pressed': String(T.inspecting), disabled: !T.ready || null, text: T.inspecting ? '⌖ Inspecting' : '⌖ Inspect', title: 'point at elements (I): click or Enter puts one in the prompt with its values · ↑ ↓ ← → move to parent, child, siblings · Tab reaches what is behind · Esc stops', onclick: toggleInspect }),
       h('button', { class: 'chip ink-toggle' + (T.live.on ? ' on' : ''), type: 'button', 'aria-pressed': String(T.live.on), text: '✎ Ink', title: 'draw on the live preview before capturing (Esc stops); the marks move into the capture, still erasable', onclick: () => toggleInk() }),
       h('button', { class: 'chip', type: 'button', disabled: !T.ready || null, text: '📷 Capture', title: 'screenshot exactly what the preview shows into a new tab here, saved to disk at once (key C)', onclick: capture }),
       h('button', { class: 'chip', type: 'button', disabled: !T.pins || null, text: 'Clear pins', title: 'remove every pin in the preview and its chip in the prompt', onclick: clearPins }),
@@ -315,7 +389,8 @@
     for (const c of T.ed.getChips()) if (c.kind === 'element' && c.detail.loadId === T.loadId) T.ed.removeChip(c.id);
     paintBar();
   }
-  function toggleInspect() { T.inspecting = !T.inspecting; if (T.inspecting && T.live.on) toggleInk(false); send({ type: 'inspect', on: T.inspecting }); Z.track('reach', 'studio/inspect'); paintBar(); }
+  function startInspect() { send({ type: 'inspect', on: true }); const f = Z.$('#preview'); if (f && f.contentWindow) f.contentWindow.focus(); /* arrow keys go to the page */ }
+  function toggleInspect() { T.inspecting = !T.inspecting; if (T.inspecting && T.live.on) toggleInk(false); if (T.inspecting) startInspect(); else send({ type: 'inspect', on: false }); Z.track('reach', 'studio/inspect'); paintBar(); }
   function toggleInk(on = !T.live.on) {
     T.live.on = on;
     if (on) { if (T.inspecting) { T.inspecting = false; send({ type: 'inspect', on: false }); } if (T.tool === 'note') T.tool = 'pen'; Z.track('reach', 'studio/live-ink'); }
@@ -604,25 +679,72 @@
     paintActions();
   }
 
-  async function save(mode = 'send') {
-    const to = (T.to || []).filter(Boolean);
-    if (!to.length) { Z.status('choose at least one agent under SEND TO', 'warn'); return null; }
-    const tab = imageTab(), chips = T.ed.getChips();
+  /** Everything the composer knows, in the shape /api/prompt expects. */
+  function promptBody(withImages) {
+    const to = (T.to || []).filter(Boolean), tab = imageTab(), chips = T.ed.getChips();
     const notes = tab ? tab.notes.filter((n) => n.text.trim()) : [];
     const extra = chips.filter((c) => c.kind === 'note' && (!tab || c.detail.tab !== tab.id) && (c.detail.text || '').trim());
     let note = T.ed.getText();
     if (notes.length || extra.length) note += '\n\nNotes on the picture (numbered markers):\n' + notes.map((n) => `${n.n}. ${n.text.trim()}`).join('\n') + (extra.length ? '\n' + extra.map((c) => `${c.detail.n}. ${c.detail.text.trim()} (on capture ${c.detail.capture}, not in this picture)`).join('\n') : '');
-    const elements = chips.filter((c) => c.kind === 'element').map((c) => { const { n, stale, loadId, ...el } = c.detail; return el; });
+    const elements = elementChips().map((c) => { const { n, stale, loadId, ...el } = c.detail; return el; });
     const marked = tab && (tab.shapes.length || tab.notes.length);
-    const body = { dir: tab ? tab.savedDir || '' : '', project: T.project, to: to[0], also: to.slice(1), note: note.trim(), why: T.ui.why.value, elements, page: (tab && tab.page) || T.page, console: T.console.slice(-20), shot: tab ? tab.shot : '', annotated: marked ? composite(tab) : '' };
-    if (!body.note && !elements.length && !body.shot) { Z.status('nothing to send yet — type, pick an element or capture', 'warn'); return null; }
+    return { dir: tab ? tab.savedDir || '' : '', project: T.project, to: to[0] || '', also: to.slice(1), note: note.trim(), why: T.ui.why.value, elements, page: (tab && tab.page) || T.page, console: T.console.slice(-20),
+      shot: withImages && tab ? tab.shot : '', annotated: withImages && marked ? composite(tab) : '' };
+  }
+  // ── the exact prompt: always ready to copy, rebuilt when you stop typing ──
+  async function buildExact() {
+    const body = promptBody(false), key = JSON.stringify(body);
+    if (T.exact && T.exactSig === key) return T.exact;
+    const ids = elementChips().map((c) => c.id), r = await Z.api('/api/prompt/preview', body);
+    ids.forEach((id, i) => T.places.set(id, r.places[i] || []));
+    T.exact = r; T.exactSig = key;
+    paintTargets(); paintExact();
+    return r;
+  }
+  function queueExact() {
+    clearTimeout(T.exactT);
+    paintTargets();
+    if (!T.ed.getText()) { T.exact = null; T.exactSig = ''; paintExact(); return; }
+    T.exactT = setTimeout(() => { if (Z.view === 'studio') buildExact().catch((e) => Z.status('prompt: ' + e.message, 'warn')); }, 450);
+  }
+  function paintExact() {
+    const u = T.ui; if (!u) return;
+    const has = !!T.ed.getText();
+    u.copy.disabled = u.goal.disabled = !has;
+    u.exact.querySelector('summary').textContent = T.exact ? `Exact prompt · ${Z.num(T.exact.markdown.length)} characters` : 'Exact prompt';
+    u.exactText.textContent = T.exact ? T.exact.markdown : 'Write what should change, and pick elements with ⌖ Inspect.';
+  }
+  async function copyExact() {
+    try {
+      const r = await buildExact();
+      try { await navigator.clipboard.writeText(r.markdown); }
+      catch (e) { // clipboard API refused: select a hidden text area instead
+        const t = h('textarea', { class: 'offscreen' }); t.value = r.markdown; document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove(); if (!ok) throw new Error('the browser blocked the clipboard — open “Exact prompt” and copy it there');
+      }
+      Z.toast(`Prompt copied · ${elementChips().length} target(s)`, 'ok'); Z.track('reach', 'studio/copy');
+    } catch (e) { Z.toast(e.message, 'warn'); }
+  }
+  /** Hand the prompt to the relay: opens the goal form with everything filled in. */
+  async function toGoal() {
+    try {
+      const r = await buildExact(), first = T.ed.getText().split('\n')[0].replace(/@\[([^\]]+)\]/g, '$1');
+      const dirs = [...new Set(r.places.map((p) => p[0]).filter(Boolean).map((p) => p.path.split('/').slice(0, -1).join('/')).filter(Boolean))];
+      Z.fleetDraft = { path: pathOf(), title: first.slice(0, 120), why: T.ui.why.value, detail: r.markdown, zone: dirs, recipe: 'one' };
+      Z.go('fleet');
+    } catch (e) { Z.toast(e.message, 'warn'); }
+  }
+
+  async function save(mode = 'send') {
+    const to = (T.to || []).filter(Boolean);
+    if (!to.length) { Z.status('choose at least one agent under SEND TO', 'warn'); return null; }
+    const tab = imageTab(), body = promptBody(true);
+    if (!body.note && !body.elements.length && !body.shot) { Z.status('nothing to send yet — type, pick an element or capture', 'warn'); return null; }
     T.ui.send.disabled = true;
     try {
       const b = await Z.api('/api/prompt', body);
       T.bundle = Object.assign(b, { to, tab: tab && tab.id, at: new Date() }); T.bundleSig = sig();
       if (tab) { tab.savedDir = b.dir; saveInk(b.dir, tab); }
-      if (mode === 'copy') { try { await navigator.clipboard.writeText(b.markdown); Z.status('prompt saved and copied', 'ok'); } catch (e) { Z.status('saved; the clipboard is blocked — copy from prompt.md below', 'warn'); } }
-      else if (mode === 'send') Z.status(`sent to ${to.map(Z.nameOf).join(', ')}`, 'ok');
+      if (mode === 'send') Z.status(`sent to ${to.map(Z.nameOf).join(', ')}`, 'ok');
       Z.track('reach', 'studio/prompt');
       paintBundle(); paintTabs(); refreshSavedCount(); Z.poll();
       return T.bundle;
@@ -698,25 +820,29 @@
   function buildComposer() {
     const host = h('div', { class: 'prompt-box', 'data-c': 'Studio/Prompt' });
     T.ed = Z.ChipEditor(host, {
-      placeholder: 'WHAT should change? e.g. “make this button bigger and amber” — ⌖ picks, notes and captures appear here as chips',
+      placeholder: 'What should change? Pick elements with ⌖ Inspect, then write around them: “make [save button] bigger”',
       label: 'prompt: what should change',
-      onChange: () => { if (!T.chgRaf) T.chgRaf = requestAnimationFrame(() => { T.chgRaf = 0; paintImageLine(); }); },
+      describe: describeChip,
+      onChange: () => { if (!T.chgRaf) T.chgRaf = requestAnimationFrame(() => { T.chgRaf = 0; paintImageLine(); queueExact(); }); },
       onRemove: (c) => { if (c.kind === 'element' && c.detail.loadId === T.loadId && !c.detail.stale) send({ type: 'unpin', n: c.detail.n }); },
       onChipClick, onSubmit: () => save('send'),
     });
     const why = h('input', { type: 'text', placeholder: 'WHY (optional): the reason the agent should know', 'aria-label': 'why' });
     const sendB = h('button', { class: 'btn primary', type: 'button', text: 'Save & send', title: 'writes prompt.md + pictures and posts it to every chosen agent (⌘↩ in the prompt)', onclick: () => save('send') });
     const askB = h('button', { class: 'btn', type: 'button', text: '✨ Ask with their models', onclick: askAll });
-    const u = T.ui = { why, send: sendB, ask: askB, img: h('div', { class: 'row gap wrap img-line' }), rcpts: h('div', { class: 'rcpts' }), rules: h('div', { class: 'rules-line' }), asks: h('div', { class: 'asks' }), bundle: h('div'), cmp: h('div', { class: 'cmp-sec' }), changes: h('pre', { class: 'small term', text: '…' }) };
+    why.addEventListener('input', () => queueExact());
+    const copyB = h('button', { class: 'btn primary', type: 'button', text: '⧉ Copy exact prompt', title: 'the task, each target with its values and source line, the rules — ready to paste into any AI', disabled: true, onclick: copyExact });
+    const goalB = h('button', { class: 'btn', type: 'button', text: '⚑ Make it a goal', title: 'give it to the relay: agents do it step by step', disabled: true, onclick: toGoal });
+    const exactText = h('pre', { class: 'md small exact-t', tabindex: '0' });
+    const u = T.ui = { why, send: sendB, ask: askB, copy: copyB, goal: goalB, exactText, exact: h('details', { class: 'sec exact' }, h('summary', { text: 'Exact prompt' }), exactText), targets: h('div', { class: 'tgs hidden' }), img: h('div', { class: 'row gap wrap img-line' }), rcpts: h('div', { class: 'rcpts' }), rules: h('div', { class: 'rules-line' }), asks: h('div', { class: 'asks' }), bundle: h('div'), cmp: h('div', { class: 'cmp-sec' }), changes: h('pre', { class: 'small term', text: '…' }) };
     u.root = h('aside', { id: 'composer', class: 'composer well scroll', 'data-c': 'Studio/Composer' },
-      h('h2', { text: 'Visual prompt' }),
-      h('div', { class: 'row gap' }, h('span', { class: 'wl', text: 'WHAT' }), h('span', { class: 'muted small grow', text: 'hover a chip for details · click it to show it · Backspace removes it' })),
-      host, u.img,
+      h('h2', { text: 'Prompt' }),
+      host, u.targets, u.img,
       h('label', { class: 'field' }, h('span', { class: 'wl', text: 'WHY' }), why),
-      h('div', { class: 'row gap' }, h('span', { class: 'wl', text: 'SEND TO' }), h('span', { class: 'muted small', text: 'pick one or more — each shows the model it answers with' })),
-      u.rcpts, u.rules,
-      h('div', { class: 'row gap wrap' }, sendB, askB, h('button', { class: 'btn', type: 'button', text: 'Copy prompt', title: 'save the bundle and copy prompt.md', onclick: () => save('copy') }),
-        h('button', { class: 'btn ghost', type: 'button', text: 'Clear prompt', title: 'empty the prompt box (pins and captures stay)', onclick: (e) => confirm2(e.currentTarget, 'Click again to clear', () => { T.ed.clear(); paintImageLine(); }) })),
+      h('div', { class: 'row gap wrap' }, copyB, goalB,
+        h('button', { class: 'btn ghost', type: 'button', text: 'Clear', title: 'empty the prompt box (pins and captures stay)', onclick: (e) => confirm2(e.currentTarget, 'Click again to clear', () => { T.ed.clear(); paintImageLine(); }) })),
+      u.exact,
+      h('details', { class: 'sec' }, h('summary', { text: 'Send it to agents as a message' }), u.rcpts, u.rules, h('div', { class: 'row gap wrap' }, sendB, askB)),
       u.asks, u.bundle, u.cmp,
       h('details', { class: 'sec' }, h('summary', { text: 'Working tree — what you changed' }), u.changes));
   }
@@ -745,8 +871,8 @@
       const deno = T.projects.filter((p) => p.props.toolchain === 'deno');
       T.project = T.project || localStorage.getItem('zorganic.studio') || (deno.find((p) => p.name === 'Mytherrania') || deno[0] || T.projects[0] || {}).id;
       const psel = h('select', { 'aria-label': 'Project', onchange: async (e) => { T.project = e.target.value; localStorage.setItem('zorganic.studio', T.project); await paintTop(); paintChanges(); } },
-        ...['deno', 'npm', 'cargo'].flatMap((tc) => { const ps = T.projects.filter((p) => p.props.toolchain === tc); return ps.length ? [h('optgroup', { label: tc === 'deno' ? 'Deno 2' : tc }, ...ps.map((p) => h('option', { value: p.id, text: p.name, selected: p.id === T.project })))] : []; }));
-      Z.$('#top-extra').append(h('span', { class: 'wl', text: 'PROJECT' }), psel, h('div', { id: 'studio-controls', class: 'row gap' }));
+        ...['deno', 'npm', 'cargo', 'folder'].flatMap((tc) => { const ps = T.projects.filter((p) => p.props.toolchain === tc); return ps.length ? [h('optgroup', { label: tc === 'deno' ? 'Deno 2' : tc }, ...ps.map((p) => h('option', { value: p.id, text: p.name, selected: p.id === T.project })))] : []; }));
+      Z.$('#top-extra').append(h('span', { class: 'wl', text: 'PROJECT' }), psel);
       const liveInk = h('canvas', { id: 'live-ink', class: 'live-ink' + (T.live.on ? ' on' : ''), 'data-tool': T.tool, 'aria-label': 'ink over the live preview' });
       T.live.canvas = liveInk; attachInk(liveInk, T.live, null);
       const wrap = h('div', { class: 'live-wrap' }, h('iframe', { id: 'preview', src: ORIGIN + '/', title: 'Project preview', 'data-c': 'Studio/Preview' }), liveInk);
@@ -755,7 +881,7 @@
         h('div', { class: 'stage5 plane' },
           h('div', { id: 'tabs', class: 'tabs', role: 'tablist', 'aria-label': 'Live preview and captures' }),
           h('div', { id: 'tab-live', class: 'tabpane live-pane', role: 'tabpanel' },
-            h('div', { id: 'pbar', class: 'pbar' }), h('div', { id: 'live-inkbar', class: 'live-inkbar hidden' }), wrap,
+            h('div', { id: 'studio-controls', class: 'studio-controls' }), h('div', { id: 'pbar', class: 'pbar' }), h('div', { id: 'live-inkbar', class: 'live-inkbar hidden' }), wrap,
             h('details', { class: 'devlog-wrap' }, h('summary', { text: 'Dev server output' }), h('pre', { id: 'devlog', class: 'term small' }))),
           h('div', { id: 'tab-cap', class: 'tabpane cap-pane hidden', role: 'tabpanel' }),
           h('div', { id: 'tab-saved', class: 'tabpane saved-pane scroll hidden', role: 'tabpanel' })),
@@ -763,7 +889,7 @@
       if (T.ro) T.ro.disconnect();
       T.ro = new ResizeObserver(sizeLive); T.ro.observe(wrap);
       await paintTop(); paintBar(); openTab(T.cur);
-      paintRecipients(); paintAsks(); paintBundle(); paintCompare(); paintChanges(); paintImageLine();
+      paintTargets(); paintExact(); paintRecipients(); paintAsks(); paintBundle(); paintCompare(); paintChanges(); paintImageLine();
       loadAgents(); refreshSavedCount();
     },
     leave() {

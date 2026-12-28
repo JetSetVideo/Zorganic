@@ -1,5 +1,12 @@
 # Calendar: plans, recurrence, accent, Google Calendar
 
+## Goal steps
+
+Steps of the relay ([FLEET.md](FLEET.md)) are items of kind `goal`, with `source` `goal #<id> step <n>`.
+They wear their agent's colour and the step shapes; lines join each step to the next. Dragging one step moves
+its whole goal (its start time). Lanes: by agent, in power order, or by project. A plan block only reserves time;
+**Make it a goal** replaces it with work the relay really starts.
+
 ## Plans (`POST /api/plan`, stored in `plans.jsonl`)
 
 Existing fields (`id, agent, title, project, start, minutes, why, folders`) plus:

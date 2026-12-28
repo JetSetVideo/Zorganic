@@ -27,7 +27,7 @@ fn s(v: &str) -> Json { Json::str(v) }
 fn run(cmd: &str, dir: Option<&Path>, args: &[&str]) -> Option<String> {
     let mut c = Command::new(cmd);
     if let Some(d) = dir { c.arg("-C").arg(d); }
-    c.args(args).env("PATH", crate::flow::child_path()).stdin(Stdio::null()).stderr(Stdio::null());
+    c.args(args).env("PATH", crate::flow::child_path()).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null()).stderr(Stdio::null());
     c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 fn git(dir: &Path, args: &[&str]) -> Option<String> { run("git", Some(dir), &[&["-c", "core.fsmonitor=false"][..], args].concat()) }
@@ -45,11 +45,11 @@ pub fn parse_iso(t: &str) -> Option<u64> {
 }
 
 /// Sync state from the facts (pure): none · third · ahead · behind · ok.
-pub fn sync_state(slug: &str, owner: &str, ahead: u32, head_t: u64, pushed_t: u64) -> &'static str {
+pub fn sync_state(slug: &str, owner: &str, ahead: u32, behind: u32, seen_t: u64, pushed_t: u64) -> &'static str {
     if slug.is_empty() { "none" }
     else if !slug.split('/').next().unwrap_or("").eq_ignore_ascii_case(owner) { "third" }
     else if ahead > 0 { "ahead" }
-    else if pushed_t > head_t + 120 { "behind" }
+    else if behind > 0 || pushed_t > seen_t + 120 { "behind" }
     else { "ok" }
 }
 
@@ -61,19 +61,23 @@ fn repo_status(path: &str, pushed: &BTreeMap<String, u64>) -> Json {
     let slug = git(dir, &["remote", "get-url", "origin"]).and_then(|r| crate::sources::github_slug(&r)).unwrap_or_default();
     let dirty = git(dir, &["status", "--porcelain"]).map(|t| t.lines().filter(|l| !l.is_empty()).count()).unwrap_or(0);
     let ahead = git(dir, &["rev-list", "--count", "@{u}..HEAD"]).and_then(|t| t.parse().ok()).unwrap_or(0u32);
-    // when did we last see origin (push or fetch updates the tracking ref's reflog)? fall back to HEAD's commit time
-    let seen_t = git(dir, &["log", "-g", "-1", "--format=%ct", "@{u}"]).and_then(|t| t.parse().ok());
-    let head_t = git(dir, &["log", "-1", "--format=%ct"]).and_then(|t| t.parse().ok()).unwrap_or(0u64).max(seen_t.unwrap_or(0));
+    let behind = git(dir, &["rev-list", "--count", "HEAD..@{u}"]).and_then(|t| t.parse().ok()).unwrap_or(0u32);
+    let head = git(dir, &["log", "-1", "--format=%ct%x09%an%x09%s"]).unwrap_or_default();
+    let mut head = head.splitn(3, '\t');
+    let head_t = head.next().and_then(|t| t.parse().ok()).unwrap_or(0u64);
+    let (head_who, head_s) = (head.next().unwrap_or("").to_string(), head.next().unwrap_or("").to_string());
+    // When did we last hear from origin? A push or fetch adds a dated entry `origin/main@{1700000000}`.
+    let seen_t = git(dir, &["log", "-g", "-1", "--date=unix", "--format=%gd", "@{u}"]).and_then(|t| t.rsplit_once("@{")?.1.trim_end_matches('}').parse().ok()).unwrap_or(0u64).max(head_t);
     let key = slug.to_lowercase();
     let pushed_t = pushed.get(&key).copied().or_else(|| {
         if slug.is_empty() { return None; }
         run("gh", None, &["repo", "view", &slug, "--json", "pushedAt", "-q", ".pushedAt"]).and_then(|t| parse_iso(&t))
     }).unwrap_or(0);
-    let state = sync_state(&slug, OWNER, ahead, head_t, pushed_t);
+    let state = sync_state(&slug, OWNER, ahead, behind, seen_t, pushed_t);
     Json::obj(vec![
         ("path", s(path)), ("github", s(&slug)), ("owner", s(slug.split('/').next().unwrap_or(""))),
         ("mine", Json::Bool(state != "third" && state != "none")), ("state", s(state)),
-        ("ahead", Json::Num(ahead as f64)), ("dirty", Json::Num(dirty as f64)),
+        ("ahead", Json::Num(ahead as f64)), ("behind", Json::Num(behind as f64)), ("at", Json::Num(now() as f64)), ("head_who", s(&head_who)), ("head_s", s(&head_s)), ("dirty", Json::Num(dirty as f64)),
         ("head_t", Json::Num(head_t as f64)), ("pushed_t", Json::Num(pushed_t as f64)),
     ])
 }
@@ -102,7 +106,28 @@ fn refresh(root: PathBuf) {
     let _ = std::fs::write(root.join("projmeta-status.json"), file.to_pretty());
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     st.busy = false;
-    if !out.is_empty() || src.get("projects").is_some() { st.status = out; st.at = now(); }
+    // Right after a start the project list may still be loading: look again soon instead of in 5 minutes.
+    if out.is_empty() { st.at = now().saturating_sub(STALE_S - 10); } else { st.status = out; st.at = now(); }
+}
+
+/// Re-read one project now (an agent just worked there), without asking GitHub again.
+pub fn touch(path: &str) {
+    let path = path.to_string();
+    let Some(old) = status_of(&path) else { return };
+    std::thread::spawn(move || {
+        let known = (old.get("github").and_then(Json::as_str).unwrap_or("").to_lowercase(), old.get("pushed_t").and_then(Json::as_f64).unwrap_or(0.0) as u64);
+        let new = repo_status(&path, &BTreeMap::from([known]));
+        if let Ok(mut st) = STATE.lock() { st.status.insert(path, new); }
+    });
+}
+
+/// Last commit of every known project, as history rows.
+pub fn last_commits() -> Vec<(String, Json)> {
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    st.status.iter().filter(|(_, j)| j.get("head_t").and_then(Json::as_f64).unwrap_or(0.0) > 0.0).map(|(p, j)| {
+        let g = |k: &str| j.get(k).cloned().unwrap_or(Json::Null);
+        (p.clone(), Json::obj(vec![("t", g("head_t")), ("who", g("head_who")), ("text", g("head_s")), ("status", s("commit")), ("kind", s("commit"))]))
+    }).collect()
 }
 
 /// Cached status; starts a background refresh when stale (never blocks).
@@ -131,12 +156,36 @@ pub fn saved_roles(root: &Path) -> BTreeMap<String, String> {
     }
 }
 
+/// Not probed yet: does the repo's own config name another GitHub owner?
+fn foreign(path: &str) -> bool {
+    let t = std::fs::read_to_string(Path::new(path).join(".git/config")).unwrap_or_default();
+    let owner = t.lines().filter_map(|l| l.trim().strip_prefix("url")?.trim_start().strip_prefix('=')).find_map(crate::sources::github_slug);
+    owner.is_some_and(|o| sync_state(&o, OWNER, 0, 0, 0, 0) == "third")
+}
+
+/// Projects another computer has locked get locked here too, once: what the owner chooses here afterwards stays.
+pub fn locks_from_peer(root: &Path, host: &str, paths: &[String]) {
+    let file = root.join("peerlocks.json");
+    let mut all: BTreeMap<String, Json> = match std::fs::read_to_string(&file).ok().and_then(|t| json::parse(&t).ok()) { Some(Json::Obj(kv)) => kv.into_iter().collect(), _ => BTreeMap::new() };
+    let now_l = Json::Arr(paths.iter().map(|p| s(p)).collect());
+    if all.get(host) == Some(&now_l) { return; }
+    let seen: Vec<String> = match all.get(host) { Some(Json::Arr(a)) => a.iter().filter_map(Json::as_str).map(String::from).collect(), _ => vec![] };
+    for p in paths.iter().filter(|p| !seen.contains(p) && Path::new(p).is_dir() && role_of(root, p) == "active") {
+        let _ = set_role(root, &Json::obj(vec![("path", s(p)), ("role", s("readonly"))]));
+    }
+    all.insert(host.to_string(), now_l);
+    let _ = crate::config::atomic_write(&file, Json::Obj(all.into_iter().collect()).to_pretty().as_bytes());
+}
+
 /// Effective role of a project path (saved, else the default from its GitHub owner).
 pub fn role_of(root: &Path, path: &str) -> String {
     if let Some(r) = saved_roles(root).get(path) { return r.clone(); }
-    let state = STATE.lock().ok().and_then(|s| s.status.get(path).and_then(|j| j.get("state").and_then(Json::as_str).map(String::from))).unwrap_or_default();
+    let state = STATE.lock().ok().and_then(|s| s.status.get(path).and_then(|j| j.get("state").and_then(Json::as_str).map(String::from))).unwrap_or_else(|| if foreign(path) { "third".into() } else { String::new() });
     default_role(&state).to_string()
 }
+
+/// Cached GitHub/git status of one project path, if it was probed.
+pub fn status_of(path: &str) -> Option<Json> { STATE.lock().ok().and_then(|s| s.status.get(path).cloned()) }
 
 /// May agents edit files in this project? Only "active" projects.
 pub fn may_agents_edit(project_path: &str) -> bool { data_root().is_none_or(|r| role_of(&r, project_path) == "active") }
@@ -155,7 +204,7 @@ fn set_role(root: &Path, body: &Json) -> Result<Json, String> {
     let mut saved = saved_roles(root);
     saved.insert(path.to_string(), role.to_string());
     let j = Json::obj(vec![("roles", Json::Obj(saved.into_iter().map(|(k, v)| (k, s(&v))).collect()))]);
-    std::fs::write(roles_file(root), j.to_pretty()).map_err(|e| e.to_string())?;
+    crate::config::atomic_write(&roles_file(root), j.to_pretty().as_bytes()).map_err(|e| e.to_string())?;
     Ok(roles_json(root))
 }
 
@@ -181,11 +230,11 @@ mod tests {
     fn iso() { assert_eq!(parse_iso("1970-01-02T00:00:01Z"), Some(86401)); assert_eq!(parse_iso("2024-03-01T00:00:00Z"), Some(1709251200)); }
     #[test]
     fn states() {
-        assert_eq!(sync_state("", OWNER, 0, 0, 0), "none");
-        assert_eq!(sync_state("other/x", OWNER, 0, 0, 0), "third");
-        assert_eq!(sync_state("JetSetVideo/x", OWNER, 3, 0, 0), "ahead");
-        assert_eq!(sync_state("jetsetvideo/x", OWNER, 0, 100, 1000), "behind");
-        assert_eq!(sync_state("JetSetVideo/x", OWNER, 0, 1000, 1000), "ok");
+        assert_eq!(sync_state("", OWNER, 0, 0, 0, 0), "none");
+        assert_eq!(sync_state("other/x", OWNER, 0, 0, 0, 0), "third");
+        assert_eq!(sync_state("JetSetVideo/x", OWNER, 3, 0, 0, 0), "ahead");
+        assert_eq!(sync_state("jetsetvideo/x", OWNER, 0, 0, 100, 1000), "behind");
+        assert_eq!(sync_state("JetSetVideo/x", OWNER, 0, 0, 1000, 1000), "ok");
         assert_eq!(default_role("third"), "readonly");
     }
 }

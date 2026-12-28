@@ -7,7 +7,12 @@
 //   view 'calendar' toolbar (zoom 1 day · 3 days · week · ∞ loops), agent palette
 //                   (drag an agent anywhere on the calendar → its lane appears),
 //                   team blocks (work · break · exchange · deadline), ↻ recurring blocks,
-//                   ∞ = 24 h clock ring with recurring work drawn as arcs.
+//                   ∞ = 24 h clock: one ring per agent, routines and repeating blocks as arcs, past turns faint.
+//   trails (kind 'turn' = a finished or running agent turn, kind 'order' from a routine): agent colour,
+//                   outcome mark, project; a minimum size and up to 4 tracks keep short turns readable.
+//   goal steps (kind 'goal', from the relay): agent colour + step shape (Z.stepMark),
+//                   hand-off lines between steps, drag = move the goal. Lanes by
+//                   agent (power order) or by project. Words: docs/FLEET.md.
 //
 // ── THE MATHS (all tunables live in CAM / LOOP below and are passed down as params) ──
 //  Time is stored relative to NOW, so the present is the anchor and stays put on screen:
@@ -37,11 +42,11 @@
     logKnee: 2 * HOUR,      // T: span around now that stays (almost) linear in log mode
     minSpan: 20 * MIN,      // narrowest view (perceived seconds)
     maxSpan: MAXW,          // widest view
-    nowFrac: 1 / 6,         // where NOW sits when a zoom preset is chosen
+    nowFrac: 1 / 2,         // where NOW sits when a zoom preset is chosen: as much past (trails) as future (plans)
     wheelK: 0.0022,         // wheel/pinch zoom gain
     eps: 1e-3,              // settle threshold (relative)
   };
-  const ZOOMS = [['1d', '1 day', DAY], ['3d', '3 days', 3 * DAY], ['1w', 'week', 7 * DAY], ['loop', '∞ loops', 0]];
+  const ZOOMS = [['6h', '6 hours', 6 * HOUR], ['1d', '1 day', DAY], ['3d', '3 days', 3 * DAY], ['1w', 'week', 7 * DAY], ['loop', '∞ loops', 0]];
   const STEPS = [5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY];
   const LOG_TICKS = [0, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR, 12 * HOUR, DAY, 2 * DAY, 3 * DAY, 7 * DAY, 14 * DAY, 28 * DAY, 56 * DAY];
   const DISC = [['build', 'Build'], ['quality', 'Quality'], ['design', 'Design'], ['intelligence', 'Intelligence'], ['infra', 'Infra']];
@@ -57,7 +62,9 @@
     ['1440', 'daily', { every_min: 1440 }], ['wd', 'weekdays', { every_min: 1440, days: [0, 1, 2, 3, 4] }], ['10080', 'weekly', { every_min: 10080 }]];
   const MAX_OCC = 400;                                 // client-side expansion cap per plan
   /** ∞ loop view geometry (px in the SVG's own coordinates). */
-  const LOOP = { size: 560, r0: 80, ring: 22, gap: 4, labelR: 0, maxRings: 6 };
+  const LOOP = { size: 560, r0: 80, rMax: 236, ring: 22, gap: 3, labelR: 0, maxRings: 12 };
+  /** Trails (agent turns, routine runs): narrowest painted size per status in px, and how many tracks a crowded lane may use. */
+  const TRAIL = { min: 7, failed: 12, running: 16, interrupted: 12, planned: 16, tracks: 4 };
 
   // ── pure maths ──
   const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -127,12 +134,14 @@
   /** When does the block pop out: "in 2 h 5 min" · "running · 20 min left" · "ended 1 h ago". */
   const popText = (start, end, now) => (start > now ? '⏱ in ' + durOf(start - now) : end > now ? '▶ ' + durOf(end - now) + ' left' : '✓ ended ' + durOf(now - end) + ' ago');
   const folderLabel = (f) => String(f).replace(/\/+$/, '').split('/').pop() || f;
-  const KIND = { run_step: 'Pipeline step', order: 'Standing order', plan: 'Plan' };
+  const KIND = { run_step: 'Pipeline step', order: 'Standing order', plan: 'Plan', goal: 'Goal step', turn: 'Agent turn' };
   const PK = { work: 'Work', break: 'Break', exchange: 'Exchange', deadline: 'Deadline' };
-  const CHIP = { done: 'ok', running: 'running', planned: 'pending', failed: 'error', skipped: 'skipped', denied: 'denied', 'done?': 'info', 'running?': 'pending' };
-  const WORD = { done: '✓ done', running: '▶ running', planned: '… planned', failed: '✕ failed', skipped: '↷ skipped', denied: '⊘ denied', 'done?': '? time passed', 'running?': '? due now' };
-  const SYM = { done: '✓ ', running: '▶ ', failed: '✕ ', skipped: '↷ ', denied: '⊘ ', 'done?': '? ', 'running?': '? ' };
-  const LEGEND = [['pk-work', 'work'], ['pk-break', 'break'], ['pk-exchange', 'exchange ⇄'], ['pk-deadline', 'deadline ◆'], ['tlc-running', 'running'], ['tlc-done', 'done'], ['tlc-failed', 'failed']];
+  const CHIP = { done: 'ok', running: 'running', planned: 'pending', failed: 'error', skipped: 'skipped', denied: 'denied', 'done?': 'info', 'running?': 'pending', waiting: 'skipped', blocked: 'warn', interrupted: 'warn' };
+  const WORD = { done: '✓ done', running: '▶ running', planned: '… planned', failed: '✕ failed', skipped: '↷ skipped', denied: '⊘ denied', 'done?': '? time passed', 'running?': '? due now', waiting: '○ goal not started', blocked: '! needs you', interrupted: '‖ interrupted' };
+  const SYM = { done: '✓ ', running: '▶ ', failed: '✕ ', skipped: '↷ ', denied: '⊘ ', 'done?': '? ', 'running?': '? ', interrupted: '‖ ' };
+  const LEGEND = [['pk-work', 'work'], ['pk-break', 'break'], ['pk-exchange', 'exchange ⇄'], ['pk-deadline', 'deadline ◆']];
+  const TRAIL_LEGEND = [['k-turn tlc-done', '✓ agent turn'], ['k-turn tlc-running', '▶ running'], ['k-turn tlc-failed', '✕ failed'], ['k-turn tlc-interrupted', '‖ interrupted'], ['k-order tlc-planned', '↻ planned routine']];
+  const MARKS = [['done', 'done'], ['running', 'now', { frac: 0.6 }], ['next', 'next', { n: '1' }], ['later', 'later'], ['blocked', 'needs you']];
 
   const LS = (k, v) => {
     try { if (v === undefined) return localStorage.getItem('zorganic.cal.' + k); localStorage.setItem('zorganic.cal.' + k, v); } catch (e) { /* storage disabled */ }
@@ -157,8 +166,27 @@
     const r = it.start > now ? 'starts ' + rel(it.start, now) : end < now ? 'ended ' + rel(end, now) : it.status === 'running' ? 'running for ' + dur(now - it.start) : 'in its window now';
     return span + ' · ' + r;
   };
-  const keyOf = (it) => it.source + '|' + it.agent;
+  // ── identity ──
+  // One key per block. Turns, pipeline steps and orders also carry their start, so items that share a
+  // source never collapse into one bar. Plans and goals move when dragged: their key must NOT hold the start.
+  const TIMED = new Set(['turn', 'run_step', 'order']);
+  const baseKey = (it) => it.source + '|' + it.agent;
+  const keyOf = (it) => baseKey(it) + (TIMED.has(it.kind) ? '|' + Math.round(it.start) : '');
+  /** The source alone names one occurrence ("routine r1#4", "agent turn w@17…"): follow it when its start shifts. */
+  const ownSource = (it) => TIMED.has(it.kind) && /[#@]\d+/.test(it.source || '');
+  /** Item for a key. An overdue routine's start moves with the clock, so fall back to the same occurrence. */
+  function findItem(items, key) {
+    if (!key) return null;
+    return items.find((i) => keyOf(i) === key) || items.find((i) => ownSource(i) && baseKey(i) === key.replace(/\|-?\d+$/, '')) || null;
+  }
+  const routineId = (it) => { const m = it.kind === 'order' && /^routine ([^#@\s]+)/.exec(it.source || ''); return m ? m[1] : ''; };
+  /** Work of the terminal agents: past turns and planned routine runs. */
+  const isTrail = (it) => it.kind === 'turn' || !!routineId(it);
+  const minPx = (it) => (isTrail(it) ? TRAIL[it.status] || TRAIL.min : 4);
+  const isTerm = (id) => String(id || '').startsWith('term:');
+  const plainName = (id) => String(Z.nameOf(id)).replace(/^term:/, '');
   const planId = (it) => { const m = /plan #(\d+)/.exec(it.source || ''); return m ? Number(m[1]) : 0; };
+  const goalRef = (it) => { const m = /goal #(\d+) step (\d+)/.exec(it.source || ''); return m ? { id: Number(m[1]), i: Number(m[2]) - 1 } : null; };
   const runOf = (it) => { const m = /run #(\d+)/.exec(it.source || ''); return m ? Number(m[1]) : 0; };
   const stCls = (s) => String(s || 'planned').replace('?', '-q');
   const shortModel = (m) => (m === MODEL_NONE ? 'no LLM' : String(m || '—').split(' · ').pop());
@@ -287,7 +315,7 @@
       const t = e.target;
       if (t.closest('button, input, select, textarea, a, [data-no-pan], .tl-bar, .tl-label, .tl-tip')) return;
       const onLane = t.closest('.tl-lane');
-      if (onLane && e.button === 0 && !e.shiftKey && onLane._re && onLane._re.row.kind === 'agent' && !this.o.readOnly && this.o.onPlan) return;
+      if (onLane && e.button === 0 && !e.shiftKey && onLane._re && onLane._re.row.kind === 'agent' && !onLane._re.row.fixed && !this.o.readOnly && this.o.onPlan) return;
       if (!onLane && !t.closest('.tl-axis, .tl-corner')) return;
       e.preventDefault();
       const p0 = this.vert ? e.clientY : e.clientX, v00 = this.v.v0;
@@ -324,7 +352,7 @@
     renderRows() {
       const { rows, items } = this.o;
       const by = new Map();
-      for (const it of items) { if (!by.has(it.agent)) by.set(it.agent, []); by.get(it.agent).push(it); }
+      for (const it of items) { const k = this.o.laneOf ? this.o.laneOf(it) : it.agent; if (k == null) continue; if (!by.has(k)) by.set(k, []); by.get(k).push(it); }
       const seen = new Set(), order = [];
       this.live = [];
       for (const r of rows) {
@@ -366,47 +394,82 @@
     /** Cross-axis placement: top/height (horizontal) or left/width (vertical). */
     cross(el, off, size) { el.style[this.vert ? 'left' : 'top'] = off + 'px'; el.style[this.vert ? 'width' : 'height'] = size + 'px'; }
     syncBars(re, its, compact, H) {
-      const ends = [];                                    // greedy tracks (≤ 3) keep overlaps visible
-      for (const it of its) {
-        let t = ends.findIndex((e) => e <= it.start);
-        if (t < 0) { if (ends.length < 3) { t = ends.length; ends.push(0); } else t = ends.indexOf(Math.min(...ends)); }
-        ends[t] = Math.max(ends[t], it.end); it._track = t;
-      }
-      const n = Math.max(1, ends.length), padY = this.o.compact ? 3 : 6, gap = 2;
-      const bh = compact ? 6 : Math.max(8, Math.floor((H - padY * 2 - gap * (n - 1)) / n));
-      const keep = new Set();
+      const keep = new Set(), keys = new Set(its.map(keyOf));
       for (const it of its) {
         const key = keyOf(it); keep.add(key);
         let b = re.bars.get(key);
+        if (!b && ownSource(it)) {                         // same occurrence, new start: keep its bar (focus, selection)
+          const old = [...re.bars].find(([k, x]) => !keys.has(k) && ownSource(x._it) && baseKey(x._it) === baseKey(it));
+          if (old) { b = old[1]; re.bars.delete(old[0]); re.bars.set(key, b); if (this.selKey === old[0]) this.selKey = key; }
+        }
         if (!b) { b = this.makeBar(); re.bars.set(key, b); re.lane.append(b); }
         b._it = it;
-        const movable = !compact && !this.o.readOnly && !!this.o.onMove && it.kind === 'plan' && !it.mirror;
+        const movable = !compact && !this.o.readOnly && !!this.o.onMove && !it.mirror && (it.kind === 'plan' || (it.kind === 'goal' && !!this.o.canMove && this.o.canMove(it)));
         const pk = it.kind === 'plan' ? ' pk-' + (it.pk || 'work') : '';
-        b.className = 'tl-bar tlc-' + stCls(it.status) + ' k-' + it.kind + pk + (it.mirror ? ' mirror' : '') + (it.repeat ? ' rec' : '') + (it.estimated ? ' est' : '') + (compact ? ' tl-mark' : '') + (movable ? ' tl-movable' : '') + (key === this.selKey ? ' sel' : '');
-        this.cross(b, compact ? Math.round((H - bh) / 2) : padY + it._track * (bh + gap), bh);
-        const text = (it.estimated ? '≈ ' : '') + (SYM[it.status] || '') + (it.pk === 'exchange' ? '⇄ ' : '') + it.title;
-        const extra = !compact && it.kind === 'plan' && this.o.barInfo ? this.o.barInfo(it) : null;
-        const pop = extra ? popText(it.start, it.end, this.now()) : '';
-        const sig = compact ? '' : text + '|' + movable + '|' + it.kind + '|' + pop + '|' + !!it.repeat + '|' + (extra ? extra.agentName + extra.withName + extra.folders.join('\u0001') : '');
+        b.className = 'tl-bar tlc-' + stCls(it.status) + ' k-' + it.kind + pk + (it.mirror ? ' mirror' : '') + (it.repeat ? ' rec' : '') + (it.estimated ? ' est' : '') + (isTrail(it) ? ' is-trail' : '') + (compact ? ' tl-mark' : '') + (movable ? ' tl-movable' : '') + (key === this.selKey ? ' sel' : '');
+        const text = (it.estimated && it.kind !== 'goal' ? '≈ ' : '') + (it.kind === 'goal' ? '' : SYM[it.status] || '') + (it.pk === 'exchange' ? '⇄ ' : '') + it.title;
+        const extra = !compact && (it.kind === 'plan' || it.kind === 'goal') && this.o.barInfo ? this.o.barInfo(it) : null;
+        const mk = extra && extra.mark, grips = movable && it.kind === 'plan';
+        const pop = extra ? popText(it.start, it.end, this.now()) : '', trail = isTrail(it) ? this.trailInfo(it) : null;
+        if (trail) b.style.setProperty('--agent-c', trail.color);
+        const sig = compact ? '' : text + '|' + movable + '|' + it.kind + '|' + pop + '|' + !!it.repeat + '|' + (mk ? JSON.stringify([mk.state, mk.n, Math.round((mk.frac || 0) * 50)]) : '') + '|' + (extra ? extra.agentName + extra.withName + extra.folders.join('\u0001') : '') + (trail ? '|' + trail.mark + trail.place + trail.title : '');
         if (extra) { b.style.setProperty('--agent-c', agentColor(extra.hue, this.o.planColors || PLAN_COLORS)); b.classList.add('k-plan-rich'); }
         if (b._sig !== sig) {
           b._sig = sig;
           const grip = (edge) => h('span', { class: 'tl-grip ' + edge, 'data-edge': edge, title: edge === 'l' ? 'drag to change the start' : 'drag to change the end' });
           const rec = it.repeat ? h('span', { class: 'tl-rec', title: repeatText(it.repeat), text: '↻' }) : null;
-          b.replaceChildren(compact || extra ? null : icon(it.kind),
+          if (trail && !compact) b.replaceChildren(h('span', { class: 'tn-o', text: trail.mark }), h('span', { class: 'tn-b' }, h('span', { class: 'tn-p', text: trail.place }), h('span', { class: 'tn-t', text: trail.title })));
+          else b.replaceChildren(mk ? Z.stepMark(mk.state, Object.assign({ size: 18 }, mk)) : compact || extra ? null : icon(it.kind),
             compact ? null : extra
               ? h('span', { class: 'tl-bar-body' },
                 h('span', { class: 'tl-bar-l1' }, rec, h('span', { class: 'tl-bar-t', text }), h('span', { class: 'tl-bar-pop mono', text: pop })),
                 h('span', { class: 'tl-bar-l2' }, h('span', { class: 'tl-bar-who', text: extra.agentName + (extra.withName ? ' ⇄ ' + extra.withName : '') }),
                   extra.folders.map((f) => h('span', { class: 'tl-fchip', title: f, text: '📁 ' + folderLabel(f) }))))
               : h('span', { class: 'tl-bar-t', text }),
-            movable ? grip('l') : null, movable ? grip('r') : null);
+            grips ? grip('l') : null, grips ? grip('r') : null);
         }
-        const who = this.o.who ? this.o.who(it.agent).name : it.agent;
-        b.setAttribute('aria-label', `${PK[it.pk] || WORD[it.status] || it.status} · ${who} · ${it.title} · ${hm(it.start)}–${hm(it.end)}`);
+        const who = this.o.who ? this.o.who(it.agent).name : plainName(it.agent);
+        b.setAttribute('aria-label', `${(it.kind === 'plan' && PK[it.pk]) || (it.kind === 'turn' ? 'Agent turn, ' : '') + (WORD[it.status] || it.status)} · ${who}${trail && it.project ? ' · ' + it.project : ''} · ${it.title} · ${hm(it.start)}–${hm(it.end)}`);
         if (it.status === 'running') this.live.push(b);
       }
       for (const [k, b] of re.bars) if (!keep.has(k)) { b.remove(); re.bars.delete(k); }
+      re.its = its; re.compact = compact; re.H = H;
+      this.layout(re);
+    }
+    /** What a trail block says: outcome, project (the agent in project lanes), what was asked. */
+    trailInfo(it) {
+      return { mark: it.kind === 'order' ? '↻' : (SYM[it.status] || '✓').trim(), place: (this.o.trailPlace && this.o.trailPlace(it)) || it.project || 'no project',
+        title: routineId(it) ? String(it.title || '').replace(/^↻\s*/, '').replace(' · ' + it.project, '') : it.title, color: agentColor(Z.hueOf(it.agent), this.o.planColors || PLAN_COLORS) };
+    }
+    /**
+     * Greedy tracks keep overlaps visible. Trail blocks have a minimum painted size, so overlap is judged in
+     * pixels at the zoom being glided to; in a lane with trails only the crowded stretches are split into tracks.
+     */
+    layout(re) {
+      const { its = [], compact, H } = re, cam = this.v, now = this.now();
+      re.laidV = cam.tV; re.laidL = this.L;
+      const px = (t) => toPx(this.w(t - now), 0, cam.tV, this.L), trails = its.some(isTrail), cap = trails ? TRAIL.tracks : 3, put = [];
+      let g = { ends: [] }, reach = -Infinity;
+      for (const it of its) {
+        const a = px(it.start), z = Math.max(px(it.status === 'running' ? Math.max(it.end, now) : it.end), trails ? a + minPx(it) : a);
+        if (trails && a >= reach) g = { ends: [] };
+        const ends = g.ends;
+        let t = ends.findIndex((e) => e <= a);
+        if (t < 0) { if (ends.length < cap) { t = ends.length; ends.push(-Infinity); } else t = ends.indexOf(Math.min(...ends)); }
+        ends[t] = Math.max(ends[t], z); reach = Math.max(reach, z); put.push([it, t, g, a, z]);
+      }
+      const padY = this.o.compact ? 3 : 6, gap = 2;
+      const next = new Map(); let after = null, afterAt = Infinity;                 // free room behind each block, for its label
+      for (let k = put.length - 1; k >= 0; k--) {
+        const [it, t, own, a, z] = put[k], { ends } = own;
+        const b = re.bars.get(keyOf(it)); if (!b) continue;
+        if (after !== own) { afterAt = next.size ? Math.min(...next.values()) : Infinity; next.clear(); after = own; }
+        const free = (next.has(t) ? next.get(t) : afterAt) - z; next.set(t, a);
+        const out = !compact && isTrail(it) && (this.vert ? z - a < 14 && free >= 18 : z - a < 60 && free >= 48);
+        b.classList.toggle('out', out); b.style.setProperty('--free', out ? Math.min(150, free - 6) + 'px' : '0px');
+        const bh = compact ? 6 : Math.max(8, Math.floor((H - padY * 2 - gap * (ends.length - 1)) / ends.length));
+        this.cross(b, compact ? Math.round((H - bh) / 2) : padY + t * (bh + gap), bh);
+      }
     }
     makeBar() {
       const b = h('div', { class: 'tl-bar', tabindex: '0', role: 'button' });
@@ -536,7 +599,7 @@
     }
     // ── pointer: drag along an agent lane draws a plan draft ──
     laneDown(e, re) {
-      if (e.button !== 0 || e.shiftKey || e.target.closest('.tl-bar') || this.o.readOnly || !this.o.onPlan || re.row.kind !== 'agent') return;
+      if (e.button !== 0 || e.shiftKey || e.target.closest('.tl-bar') || this.o.readOnly || !this.o.onPlan || re.row.kind !== 'agent' || re.row.fixed) return;
       e.preventDefault();
       const lane = re.lane, box = lane.getBoundingClientRect();
       const t0 = this.snap(this.tOf(this.along(e, box)));
@@ -594,7 +657,8 @@
     placeBar(b, a, e) {
       const deadline = b._it && b._it.pk === 'deadline';
       let l = this.xOf(a), r = deadline ? l : this.xOf(e);
-      if (deadline) { l -= 8; r += 8; }
+      const min = b._it ? minPx(b._it) : 4;
+      if (deadline) { l -= 8; r += 8; } else r = Math.max(r, l + min);
       const vis = r >= -2 && l <= this.L + 2;
       b.classList.toggle('off', !vis);
       if (!vis) return;
@@ -607,6 +671,7 @@
       this.drawAxis();
       const n = this.now();
       this.visible = 0;
+      if (!this.busy) for (const re of this.rowEls.values()) if (re.its && (re.laidV !== this.v.tV || re.laidL !== this.L)) this.layout(re);
       for (const re of this.rowEls.values()) for (const b of re.bars.values()) {
         if (b.classList.contains('dragging')) continue;
         const it = b._it;
@@ -633,7 +698,26 @@
         el.style.cssText = this.vert ? `top:${p}px;left:${lo}px;width:${len}px` : `left:${p}px;top:${lo}px;height:${len}px`;
         out.push(el);
       }
+      const svg = this.handoffs(); if (svg) out.push(svg);
       this.links.replaceChildren(...out);
+    }
+    /** Goal steps: a line from the end of each step to the start of the next one. */
+    handoffs() {
+      const at = new Map();
+      for (const re of this.rowEls.values()) for (const b of re.bars.values()) {
+        const g = goalRef(b._it); if (!g || b.classList.contains('tl-mark')) continue;
+        const lane = this.vert ? re.el.offsetLeft : re.el.offsetTop, off = parseFloat(b.style[this.vert ? 'left' : 'top']) || 0, size = parseFloat(b.style[this.vert ? 'width' : 'height']) || 0;
+        at.set(g.id + ':' + g.i, { it: b._it, y: lane + off + size / 2 });
+      }
+      const paths = [];
+      for (const [k, a] of at) {
+        const [id, i] = k.split(':'), b = at.get(id + ':' + (Number(i) + 1)); if (!b) continue;
+        const x0 = this.xOf(a.it.end), x1 = this.xOf(b.it.start);
+        if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > this.L || (Math.abs(a.y - b.y) < 1 && x1 - x0 < 8)) continue;
+        const p = (x, y) => (this.vert ? `${y.toFixed(1)} ${x.toFixed(1)}` : `${x.toFixed(1)} ${y.toFixed(1)}`), bend = Math.max(14, Math.abs(x1 - x0) / 2);
+        paths.push(h('svg:path', { d: `M${p(x0, a.y)} C${p(x0 + bend, a.y)} ${p(x1 - bend, b.y)} ${p(x1, b.y)}`, class: 'tl-hand' + (a.it.status === 'done' ? ' done' : '') }));
+      }
+      return paths.length ? h('svg:svg', { class: 'tl-hands' }, paths) : null;
     }
     paintHint() {
       let t = '';
@@ -714,18 +798,18 @@
       const key = keyOf(it) + '|' + it.start + '|' + it.end + '|' + (note || '');
       if (this.tipKey !== key) {
         this.tipKey = key;
-        const who = this.o.who ? this.o.who(it.agent) : { name: it.agent };
+        const who = this.o.who ? this.o.who(it.agent) : { name: plainName(it.agent) };
         const row = (l, v, cls) => (v ? h('div', { class: 'tl-tip-row' + (cls ? ' ' + cls : '') }, h('span', { class: 'wl', text: l }), h('span', { class: 'wv', text: v })) : null);
-        const movable = !this.o.readOnly && this.o.onMove && it.kind === 'plan' && !it.mirror;
+        const goal = it.kind === 'goal', movable = !this.o.readOnly && this.o.onMove && !it.mirror && (it.kind === 'plan' || (goal && this.o.canMove && this.o.canMove(it)));
         const info = this.o.barInfo && it.kind === 'plan' ? this.o.barInfo(it) : null;
         this.tip.replaceChildren(
-          h('div', { class: 'tl-tip-head' }, chip(it.status), h('span', { class: 'muted', text: it.kind === 'plan' ? PK[it.pk || 'work'] : KIND[it.kind] || it.kind }), it.repeat ? h('span', { class: 'tl-rec', text: '↻ ' + repeatText(it.repeat) }) : null),
+          h('div', { class: 'tl-tip-head' }, chip(it.status), h('span', { class: 'muted', text: it.kind === 'plan' ? PK[it.pk || 'work'] : routineId(it) ? 'Routine' : KIND[it.kind] || it.kind }), it.repeat ? h('span', { class: 'tl-rec', text: '↻ ' + repeatText(it.repeat) }) : null),
           row('WHO', who.name + (who.model ? ' · ' + who.model : '') + (info && info.withName ? ' ⇄ ' + info.withName : '')),
           row('WHAT', (it.estimated ? '≈ ' : '') + it.title, 'what'),
           row('WHERE', [it.project, ...((info && info.folders) || [])].filter(Boolean).join(' · ') || '— no project'),
           row('WHEN', whenText(it, this.now())),
-          row('HOW', it.how), row('WHY', it.why, 'why'), row('SOURCE', it.source, 'mono'),
-          h('div', { class: 'tl-tip-note', text: note || (this.o.readOnly ? 'click to open in Calendar' : 'click to edit' + (movable ? ' · drag to move · drag either edge to resize · Esc cancels' : '')) }));
+          row(it.kind === 'turn' ? 'REPLY' : 'HOW', it.how), it.kind === 'turn' ? null : row('WHY', it.why, 'why'), it.kind === 'turn' ? null : row('SOURCE', it.source, 'mono'),
+          h('div', { class: 'tl-tip-note', text: note || (this.o.readOnly ? 'click to open in Calendar' : goal ? 'click for details' + (movable ? ' · drag to move the whole goal' : '') : it.kind !== 'plan' ? 'click for details' : 'click to edit' + (movable ? ' · drag to move · drag either edge to resize · Esc cancels' : '')) }));
       }
       this.tip.classList.remove('hidden');
       const tw = this.tip.offsetWidth, th = this.tip.offsetHeight;
@@ -813,19 +897,35 @@
   const C = { tl: null, d: null, sd: null, from: 0, to: 0, skew: 0, timer: 0, refreshT: 0, sel: null, seq: 0, pop: null,
     root: null, insp: null, strip: null, rangeLbl: null, zoomBtns: [], slider: null, lastHook: 0, err: '', inspSig: '',
     byId: new Map(), byAgent: new Map(), collapsed: new Set(), pinned: new Set(),
-    zoom: LS('zoom') || '1d', vert: LS('vert') === '1', log: LS('log') === '1' };
+    zoom: LS('zoom') || '1d', by: LS('by') || 'agent', fleet: null, vert: LS('vert') === '1', log: LS('log') === '1' };
   const nowS = () => Date.now() / 1000 + C.skew;
   const planById = (id) => ((C.d && C.d.plans) || []).find((x) => x.id === id);
   const planOf = (it) => planById(planId(it));
-  const nameOf = (id) => { const a = C.byId.get(id); return a ? a.short || a.name : Z.nameOf(id); };
-  const barInfo = (it) => { const p = planOf(it); return { agentName: nameOf(it.agent), withName: it.with && !it.mirror ? nameOf(it.with) : it.mirror ? nameOf(it.with) : '', hue: Z.hueOf(it.agent), folders: (p && p.folders) || [] }; };
+  const nameOf = (id) => { const a = C.byId.get(id); return a ? a.short || a.name : plainName(id); };
+  // ── the relay: goals, ranks, models (GET /api/fleet) ──
+  const powerOf = (id) => ((C.fleet && C.fleet.agents) || []).find((a) => a.id === id);
+  const goalOf = (it) => { const r = goalRef(it); return r && C.fleet ? C.fleet.goals.find((g) => g.id === r.id) : null; };
+  const isActive = (g) => g.steps.some((x) => x.status === 'running' || x.status === 'queued');
+  function markOf(it) {
+    const r = goalRef(it), g = goalOf(it), st = g && g.steps[r.i];
+    if (it.status === 'running') return { state: 'running', frac: st ? (nowS() - st.started) / (st.minutes * 60) : 0 };
+    if (['done', 'blocked', 'skipped'].includes(it.status)) return { state: it.status };
+    const q = C.fleet ? C.fleet.queue.findIndex((x) => x.goal === r.id && x.step === r.i) : -1;
+    return q >= 0 ? { state: 'next', n: String(q + 1), color: agentColor(Z.hueOf(it.agent), PLAN_COLORS) } : { state: 'later' };
+  }
+  const canMove = (it) => { const g = goalOf(it); return !!g && ['planned', 'waiting'].includes(it.status) && !isActive(g); };
+  const byRank = (x, y) => ((powerOf(x.id) || {}).rank || 99) - ((powerOf(y.id) || {}).rank || 99) || ((x.short || x.name).toLowerCase() < (y.short || y.name).toLowerCase() ? -1 : 1);
+  const barInfo = (it) => {
+    if (it.kind === 'goal') return { agentName: C.by === 'project' ? nameOf(it.agent) : it.project, withName: '', hue: Z.hueOf(it.agent), folders: [], mark: markOf(it) };
+    const p = planOf(it); return { agentName: nameOf(it.agent), withName: it.with && !it.mirror ? nameOf(it.with) : it.mirror ? nameOf(it.with) : '', hue: Z.hueOf(it.agent), folders: (p && p.folders) || [] };
+  };
   const who = (id) => {
     const a = C.byId.get(id), p = a && a.parent && C.byId.get(a.parent);
-    return { name: a ? (a.short || a.name) + (p ? ` (sub-agent of ${p.short || p.name})` : '') : Z.nameOf(id), model: a ? a.model + (a.model_source === 'assigned' ? '' : ' (default)') : '' };
+    return { name: a ? (a.short || a.name) + (p ? ` (sub-agent of ${p.short || p.name})` : '') : plainName(id), model: a && a.model ? a.model + (a.model_source === 'assigned' ? '' : ' (default)') : '' };
   };
   const whoEl = (id) => {
-    const a = C.byId.get(id), n = a ? a.short || a.name : Z.nameOf(id);
-    return h('span', { class: 'actor', title: a ? `${a.name} · ${a.id}` : id }, Z.glyph('agent', Z.monogram(n), Z.hueOf(id), 20), h('span', { class: 'actor-name', text: n }));
+    const a = C.byId.get(id), n = a ? a.short || a.name : plainName(id);
+    return h('span', { class: 'actor', title: isTerm(id) ? n + ' · terminal agent' : a ? `${a.name} · ${a.id}` : id }, Z.glyph('agent', Z.monogram(n), Z.hueOf(id), 20), h('span', { class: 'actor-name', text: n }));
   };
   const entName = (id) => { const e = ((Z.graph && Z.graph.entities) || []).find((x) => x.id === id); return e ? e.name : String(id || '').replace(/^project:/, ''); };
   /** An agent's project: explicit field, else its latest plan's project, else its team. */
@@ -850,6 +950,7 @@
    * (b) a mirror of every exchange block on the partner's lane.
    */
   function decorate(d, from, to, now) {
+    for (const it of d.items || []) if (it.kind === 'run_step' && /^agent turn/.test(it.source || '')) it.kind = 'turn'; // servers before kind "turn"
     const plans = new Map((d.plans || []).map((p) => [p.id, p]));
     const out = [], perPlan = new Map();
     for (const it of d.items || []) {
@@ -873,13 +974,23 @@
     }
     return out;
   }
+  /** Terminal and routine agents (term:<Name>) are not graph entities: list them with the others. */
+  function addTermAgents(d) {
+    const have = new Set(d.agents.map((a) => a.id));
+    for (const id of [...new Set(d.items.map((i) => i.agent))].filter((x) => isTerm(x) && !have.has(x)).sort()) d.agents.push({ id, name: id.slice(5), kind: 'agent', status: 'idle', props: {} });
+  }
   /** Lanes appear for agents that have work in the window (or were just dropped); one drop lane closes the list. */
   function lanesOf(d, pinned) {
     const busy = new Set(d.items.map((i) => i.agent));
     for (const id of pinned) busy.add(id);
-    const nm = (a) => (a.short || a.name || a.id).toLowerCase();
-    const rows = d.agents.filter((a) => busy.has(a.id)).sort((x, y) => (nm(x) < nm(y) ? -1 : 1))
+    if (C.by === 'project') {
+      const names = [...new Set(d.items.filter((i) => !i.mirror).map((i) => i.project || ''))].sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+      return [...names.map((n) => ({ key: 'p:' + n, kind: 'project', ids: [n], label: n, depth: 0 })), { key: 'drop', kind: 'drop', ids: [] }];
+    }
+    const rows = d.agents.filter((a) => busy.has(a.id) && !isTerm(a.id)).sort(byRank)
       .map((a) => ({ key: 'a:' + a.id, kind: 'agent', id: a.id, agent: a, ids: [a.id], depth: 0, fresh: !d.items.some((i) => i.agent === a.id) }));
+    // Terminal / routine agents (term:<Name>) are not graph entities: give each its own lane (trails + planned routines).
+    for (const a of d.agents.filter((x) => isTerm(x.id) && busy.has(x.id))) rows.push({ key: 'a:' + a.id, kind: 'agent', id: a.id, agent: a, ids: [a.id], depth: 0, fresh: false, fixed: true });
     rows.push({ key: 'drop', kind: 'drop', ids: [] });
     return rows;
   }
@@ -889,7 +1000,7 @@
     const run = its.find((i) => i.status === 'running');
     if (run) return ['live', `▶ ${run.title}`];
     if (/^working/.test(a.status || '')) return ['live', '▶ ' + (a.status.replace(/^working:?\s*/, '') || 'working')];
-    const next = its.filter((i) => i.start > now && i.status === 'planned').sort((x, y) => x.start - y.start)[0];
+    const next = its.filter((i) => i.start > now && (i.status === 'planned' || i.status === 'waiting')).sort((x, y) => x.start - y.start)[0];
     if (next) return ['', `next ${sameDay(next.start, now) ? hm(next.start) : dayLabel(next.start) + ' ' + hm(next.start)} · ${next.title}`];
     return ['muted', a.status && a.status !== 'idle' ? a.status : 'idle'];
   }
@@ -900,7 +1011,7 @@
 
   // ── palette: who · model · project; drag onto the calendar ──
   function palette() {
-    const agents = ((C.d && C.d.agents) || []).filter((a) => a.kind !== 'group').slice().sort((x, y) => ((x.short || x.name).toLowerCase() < (y.short || y.name).toLowerCase() ? -1 : 1));
+    const agents = ((C.d && C.d.agents) || []).filter((a) => a.kind !== 'group' && !isTerm(a.id)).sort(byRank);
     const lanes = new Set(((C.d && C.d.items) || []).map((i) => i.agent));
     const lens = DROP_LENS.map((m) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(C.dropMin === m), text: m < 60 ? m + 'm' : m / 60 + 'h',
       onclick: () => { C.dropMin = m; LS('dropMin', m); paintPalette(); } }));
@@ -913,12 +1024,13 @@
         h('button', { class: 'btn cal-new', type: 'button', text: '+ New agent', onclick: (e) => openNewAgent(e.currentTarget) })),
       h('div', { class: 'eyebrow cal-pal-hint', text: 'drag an agent onto the calendar' }),
       h('div', { class: 'cal-pal-list', 'data-own-wheel': '' }, agents.length ? agents.map((a) => {
-        const pj = agentProject(a, plans), name = a.short || a.name;
+        const pj = agentProject(a, plans), name = a.short || a.name, pw = powerOf(a.id);
         return h('div', { class: 'cal-pal-item' + (lanes.has(a.id) ? ' has-lane' : ''), 'data-no-pan': '', 'data-agent': a.id, style: `--ag:${hueColor(a.id)}`, role: 'button', tabindex: '0',
-          title: `drag ${a.name} onto the calendar · ${dur(C.dropMin * MIN)} block · ${a.model}`, onpointerdown: (e) => startAgentDrag(e, a.id) },
-        h('span', { class: 'cal-pal-dot' }),
-        h('span', { class: 'cal-pal-who' }, h('span', { class: 'cal-pal-name', text: name }), h('span', { class: 'cal-pal-proj-t', text: pj || 'no project' })),
-        h('span', { class: 'cal-model-dot', title: 'model: ' + a.model, style: `background:${contractColor(a.model)}` }));
+          title: `drag ${a.name} onto the calendar · ${dur(C.dropMin * MIN)} block · ${modelText(a)}`, onpointerdown: (e) => startAgentDrag(e, a.id) },
+        h('span', { class: 'cal-pal-rank', text: pw ? String(pw.rank) : '' }), h('span', { class: 'cal-pal-dot' }),
+        h('span', { class: 'cal-pal-who' }, h('span', { class: 'cal-pal-name', text: name }),
+          pw && pw.share ? h('span', { class: 'cal-pal-pw', title: `${Math.round(pw.share * 100)}% of the power` }, h('i', { style: `width:${pw.share * 100}%` })) : h('span', { class: 'cal-pal-proj-t', text: pw ? pw.skills.slice(0, 3).join(', ') : pj || '' })),
+        pw && pw.share ? h('span', { class: 'mono small', text: Math.round(pw.share * 100) + '%' }) : null);
       }) : h('p', { class: 'muted small', text: 'No agents yet — create one.' })),
       h('div', { class: 'cal-pal-foot' }, h('span', { class: 'eyebrow', text: 'length' }), h('span', { class: 'cal-seg' }, lens)),
       h('div', { class: 'cal-pal-foot' }, h('span', { class: 'eyebrow', text: 'project' }), proj)];
@@ -944,27 +1056,36 @@
     h('div', { class: 'cal-actions' }, h('button', { class: 'btn primary', type: 'submit', text: 'Create agent' }), h('button', { class: 'btn ghost', type: 'button', text: 'Cancel', onclick: closePop })));
     openPop(anchor, [h('div', { class: 'cal-pop-head' }, h('span', { class: 'eyebrow', text: 'new agent' })), form], 'cal-newagent');
   }
+  /** Without an assigned model, the relay picks one from the agent's power tier. */
+  const modelText = (a) => { const pw = powerOf(a.id); return a.model === MODEL_NONE && pw ? pw.model : shortModel(a.model); };
   function modelBadge(a) {
-    const dflt = a.model_source !== 'assigned';
-    const b = h('button', { class: 'cal-model' + (dflt ? ' dflt' : '') + (a.model === MODEL_NONE ? ' none' : ''), type: 'button', 'aria-haspopup': 'dialog', 'data-c': 'Calendar/Model',
-      title: `MODEL: ${a.model}${dflt ? ' — the default' : ''} · click to change`,
+    const dflt = a.model_source !== 'assigned', relay = a.model === MODEL_NONE && powerOf(a.id);
+    const b = h('button', { class: 'cal-model' + (dflt ? ' dflt' : '') + (a.model === MODEL_NONE && !relay ? ' none' : ''), type: 'button', 'aria-haspopup': 'dialog', 'data-c': 'Calendar/Model',
+      title: relay ? `on the relay: ${relay.model} (from its power) · click to choose another` : `MODEL: ${a.model}${dflt ? ' — the default' : ''} · click to change`,
       onclick: () => { if (C.pop && C.pop.anchor === b) closePop(); else openModelPicker(a, b); } },
-    h('span', { class: 'cal-model-dot', style: `background:${contractColor(a.model)}` }), h('span', { class: 'cal-model-v', text: shortModel(a.model) }));
+    h('span', { class: 'cal-model-dot', style: `background:${contractColor(a.model)}` }), h('span', { class: 'cal-model-v', text: modelText(a) }));
     return b;
   }
   function labelOf(r, vert) {
     if (r.kind === 'drop') return h('div', { class: 'tl-dropzone' }, h('span', { class: 'eyebrow', text: '＋ new lane' }), h('span', { class: 'muted small', text: vert ? 'drop an agent' : 'drop an agent anywhere — its lane appears' }));
-    const a = r.agent, [cls, txt] = nowLine(a), pj = agentProject(a, C.d && C.d.plans);
+    if (r.kind === 'project') {
+      const gs = C.fleet ? C.fleet.goals.filter((g) => g.name === r.label && g.status !== 'done') : [], team = [...new Set(C.d.items.filter((i) => (i.project || '') === r.label).map((i) => i.agent))];
+      return h('div', { class: 'tl-agent' + (vert ? ' v' : '') }, h('div', { class: 'tl-who' },
+        h('div', { class: 'tl-line1' }, h('button', { class: 'tl-name', type: 'button', text: r.label || 'No project', disabled: !gs.length || null, title: gs.length ? 'open it in Projects' : '', onclick: () => { Z.go('fleet'); if (Z.fleet.data()) Z.fleet.select(gs[0].path); } }), h('span', { class: 'grow' }), team.slice(0, 4).map((id) => Z.glyph('agent', Z.monogram(nameOf(id)), Z.hueOf(id), 16))),
+        h('div', { class: 'tl-line2', text: gs.length ? gs.map((g) => g.title).join(' · ') : '' })));
+    }
+    const a = r.agent, [cls, txt] = nowLine(a), pj = agentProject(a, C.d && C.d.plans), pw = powerOf(a.id);
     return h('div', { class: 'tl-agent' + (vert ? ' v' : '') },
-      h('span', { class: 'tl-drag-agent', 'data-no-pan': '', title: `drag ${a.short || a.name} to plan a ${dur(C.dropMin * MIN)} block`, onpointerdown: (e) => startAgentDrag(e, a.id) },
+      isTerm(a.id) ? Z.glyph('agent', Z.monogram(a.name), Z.hueOf(a.id), vert ? 18 : 22) : h('span', { class: 'tl-drag-agent', 'data-no-pan': '', title: `drag ${a.short || a.name} to plan a ${dur(C.dropMin * MIN)} block`, onpointerdown: (e) => startAgentDrag(e, a.id) },
         Z.glyph('agent', Z.monogram(a.short || a.name), Z.hueOf(a.id), vert ? 18 : 22)),
       h('div', { class: 'tl-who' },
         h('div', { class: 'tl-line1' },
-          h('button', { class: 'tl-name', type: 'button', text: a.short || a.name, onclick: () => selectAgent(a.id), title: `${a.name} · ${a.id} · click for everything this agent did, does and plans` }),
-          modelBadge(a)),
-        h('div', { class: 'tl-line2 ' + cls, title: txt, text: (pj ? pj + ' · ' : '') + txt })));
+          h('button', { class: 'tl-name', type: 'button', text: a.short || a.name, onclick: () => selectAgent(a.id), title: `${a.name}${isTerm(a.id) ? '' : ' · ' + a.id} · click for everything this agent did, does and plans` }),
+          pw ? h('span', { class: 'tl-rank' + (pw.rank === 1 ? ' lead' : ''), title: `rank ${pw.rank}, quality ${pw.quality}, ${Math.round(pw.share * 100)}% of the power`, text: '#' + pw.rank }) : null,
+          isTerm(a.id) ? null : modelBadge(a)),
+        h('div', { class: 'tl-line2 ' + cls, title: txt, text: txt })));
   }
-  const labelSig = (r) => (r.kind !== 'agent' ? r.key : `${r.key}|${r.agent.model}|${r.agent.model_source}|${!!C.hermes}|${nowLine(r.agent)[1]}|${agentProject(r.agent, C.d && C.d.plans)}`);
+  const labelSig = (r) => (r.kind === 'project' ? r.key + JSON.stringify([C.fleet && C.fleet.goals.map((g) => g.title + g.status), C.d.items.filter((i) => (i.project || '') === r.label).map((i) => i.agent)]) : r.kind !== 'agent' ? r.key : `${r.key}|${r.agent.model}|${r.agent.model_source}|${!!C.hermes}|${nowLine(r.agent)[1]}|${JSON.stringify([(powerOf(r.agent.id) || {}).rank, (powerOf(r.agent.id) || {}).share, (powerOf(r.agent.id) || {}).model])}|${agentProject(r.agent, C.d && C.d.plans)}`);
 
   // ── popovers (model picker, new plan, new agent) ──
   function openPop(anchor, kids, cls, onClose) {
@@ -1026,7 +1147,7 @@
   /** Repeat select value ↔ backend `repeat` object. */
   const repeatKey = (r) => { if (!r || !(r.every_min > 0)) return ''; if (r.days && r.days.join() === '0,1,2,3,4') return 'wd'; const k = String(r.every_min); return REPEATS.some((x) => x[0] === k) ? k : 'custom'; };
   function planForm(p, o = {}) {
-    const agents = ((C.d && C.d.agents) || []).slice().sort((x, y) => ((x.short || x.name) < (y.short || y.name) ? -1 : 1));
+    const agents = ((C.d && C.d.agents) || []).filter((a) => !isTerm(a.id)).sort((x, y) => ((x.short || x.name) < (y.short || y.name) ? -1 : 1));
     const opts = (sel) => agents.map((a) => h('option', { value: a.id, selected: a.id === sel, text: a.short || a.name }));
     const title = h('input', { class: 'cal-in', type: 'text', maxlength: 160, placeholder: 'what should happen, e.g. Review the login flow', value: p.title || '' });
     const agent = h('select', { class: 'cal-in' }, opts(p.agent));
@@ -1124,8 +1245,21 @@
     const s = Math.ceil(nowS() / (15 * MIN)) * 15 * MIN, r = anchor.getBoundingClientRect();
     openDraft({ agent: id, start: s, minutes: 30, x: r.left, y: r.bottom });
   }
+  /** Moving one step moves its whole goal: the steps follow each other. */
+  async function moveGoal(it, m) {
+    const g = goalOf(it), cur = g && g.steps.find((x) => !['done', 'skipped'].includes(x.status));
+    if (!cur) { refresh(); return; }
+    const start = Math.round(Math.max(g.start, cur.from) + m.start - m.old.start), later = start > nowS() + 60;
+    try {
+      await Z.api('/api/fleet/goal', { id: g.id, start: later ? start : 0 });
+      Z.status(later ? `“${g.title}” moved to ${dayLabel(start)} ${hm(start)}` : `“${g.title}” may start now`, 'ok');
+      Z.track('reach', 'calendar/goal-moved');
+    } catch (e) { Z.toast('could not move the goal: ' + e.message, 'warn'); }
+    await refresh();
+  }
   /** Moving an occurrence shifts the whole series by the same delta. */
   async function movePlan(it, m) {
+    if (it.kind === 'goal') return moveGoal(it, m);
     const pid = planId(it), p = planById(pid);
     if (!p) { Z.status('that plan is gone — refreshing', 'warn'); refresh(); return; }
     const start = it.occ ? Math.round(p.start + (m.start - m.old.start)) : m.start;
@@ -1154,6 +1288,36 @@
     } });
     return b;
   }
+  /** Turn a reserved block into work for the relay: opens the goal form filled in. */
+  function blockToGoal(p) {
+    const e = ((Z.graph && Z.graph.entities) || []).find((x) => x.id === p.project), path = e && e.props && e.props.path;
+    if (!path) { Z.toast('Choose the project of this block (WHERE) and save, then make it a goal', 'warn', 6000); return; }
+    const zone = (p.folders || []).filter((f) => f.startsWith(path + '/')).map((f) => f.slice(path.length + 1));
+    Z.fleetDraft = { path, title: p.title, why: p.why || '', detail: '', agent: p.agent, minutes: p.minutes, start: p.start, zone, plan: p.repeat ? 0 : p.id };
+    Z.go('fleet');
+  }
+  /** Folder of the project a turn or a routine run belongs to: workspace id › routine id › last 12 h of trails › unique folder name. */
+  async function projectPath(it, home) {
+    const m = /^agent turn (.+)@\d+$/.exec(it.source || ''), rid = routineId(it);
+    if (m) { const l = await Z.api('/api/term/workspaces').catch(() => null), w = Array.isArray(l) && l.find((x) => x.id === m[1]); if (w) return w.path; }
+    if (rid) { const g = C.game || (Z.game && Z.game.data()) || await Z.api('/api/game').catch(() => null), x = g && (g.routines || []).find((y) => y.id === rid); if (x) return x.path; }
+    const t = it.kind === 'turn' && (home.trails || []).find((x) => 'term:' + x.agent === it.agent && Math.abs(x.start - it.start) < 1);
+    if (t) return t.path;
+    const same = (home.projects || []).filter((p) => p.path && folderLabel(p.path) === it.project);
+    return same.length === 1 ? same[0].path : '';
+  }
+  async function openHistory(it, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const home = await Z.api('/api/home'), path = await projectPath(it, home);
+      if (!path) { Z.toast(`“${it.project || 'This project'}” is not in the project list any more`, 'warn'); return; }
+      Z.track('reach', 'calendar/project-history');
+      if (Z.game && Z.game.refresh && !Z.game.data()) await Z.game.refresh();       // the history also lists the project's routines
+      const p = (home.projects || []).find((x) => x.path === path) || { path, name: it.project || folderLabel(path), role: '' };
+      if (Z.routines && Z.routines.project) await Z.routines.project(p, home);
+      else { Z.go('fleet'); if (Z.fleet) Z.fleet.select(path); }
+    } catch (e) { Z.toast('could not open the history: ' + e.message, 'warn'); } finally { if (btn) btn.disabled = false; }
+  }
   function openSwarm(it) {
     try { localStorage.setItem('zorganic.swarm.tab', 'pipelines'); } catch (e) { /* storage disabled */ }
     Z.swarmTab = 'pipelines'; Z.swarmRun = runOf(it) || null;
@@ -1169,7 +1333,9 @@
   function renderInsp(force) {
     const box = C.insp; if (!box) return;
     if (!C.sel) { box.classList.add('hidden'); box.replaceChildren(); delete box.dataset.dirty; C.inspSig = ''; return; }
-    let it = C.sel.item && C.d ? C.d.items.find((i) => keyOf(i) === C.sel.item) : null;
+    let it = C.sel.item && C.d ? findItem(C.d.items, C.sel.item) : null;
+    if (it) C.sel.item = keyOf(it);                                              // same run, new start: stay on it
+    if (!it && C.sel.snap) it = C.sel.snap;
     if (!it && C.sel.plan) { const p = planById(C.sel.plan); if (p) it = { kind: 'plan', agent: p.agent, title: p.title, start: p.start, end: p.start + p.minutes * 60, status: occStatus(p.start, p.start + p.minutes * 60, nowS()), why: p.why, project: entName(p.project), source: `plan #${p.id}`, pk: p.kind || 'work', with: p.with || '', repeat: p.repeat || null }; }
     const a = C.byId.get(C.sel.agent || (it && it.agent));
     const sig = JSON.stringify([C.sel, it, a, C.sel.agent ? C.byAgent.get(C.sel.agent) : 0]);
@@ -1187,22 +1353,34 @@
           chip(i.status), h('span', { class: 'cal-li-t', text: (i.repeat ? '↻ ' : '') + i.title }), h('span', { class: 'muted mono', text: (sameDay(i.start, now) ? '' : dayLabel(i.start) + ' ') + hm(i.start) }))))
           : h('p', { class: 'muted small', text: empty })];
       box.replaceChildren(head(a.short || a.name, a.kind === 'swarm' ? 'swarm persona · ' + a.discipline : 'agent'),
-        h('div', { class: 'cal-kv' }, kv('WHO', whoEl(a.id)), kv('ID', a.id, 'mono'), kv('PROJECT', agentProject(a, C.d.plans) || '— none'), a.focus ? kv('FOCUS', a.focus) : null,
-          kv('MODEL', modelBadge(a)), kv('STATUS', a.status || 'idle')),
+        h('div', { class: 'cal-kv' }, kv('WHO', whoEl(a.id)), isTerm(a.id) ? kv('PROJECTS', [...new Set(its.map((i) => i.project).filter(Boolean))].join(', ') || '— none') : [kv('ID', a.id, 'mono'), kv('PROJECT', agentProject(a, C.d.plans) || '— none')], a.focus ? kv('FOCUS', a.focus) : null,
+          isTerm(a.id) ? null : [kv('MODEL', modelBadge(a)), kv('STATUS', a.status || 'idle')]),
         list('DOING NOW', its.filter((i) => i.start <= now && (i.status === 'running' ? true : i.end >= now)), 'Nothing running right now.'),
-        list('PLANNED NEXT', its.filter((i) => i.start > now).slice(0, 10), 'Nothing planned. Drag this agent onto the calendar.'),
+        list('PLANNED NEXT', its.filter((i) => i.start > now).slice(0, 10), isTerm(a.id) ? 'No routine run planned in the loaded window.' : 'Nothing planned. Drag this agent onto the calendar.'),
         list('DID', its.filter((i) => i.end < now && i.status !== 'running').reverse().slice(0, 10), 'Nothing finished in the loaded window.'),
-        h('div', { class: 'cal-actions' }, h('button', { class: 'btn', type: 'button', text: '+ Block for this agent', onclick: (e) => newPlanFor(a.id, e.currentTarget) })));
+        isTerm(a.id) ? null : h('div', { class: 'cal-actions' }, h('button', { class: 'btn', type: 'button', text: '+ Block for this agent', onclick: (e) => newPlanFor(a.id, e.currentTarget) })));
       return;
     }
     if (!it) { box.replaceChildren(head('Item', 'WHAT'), Z.empty('This item is outside the loaded window now.')); return; }
     let actions = null;
-    if (it.kind === 'plan') {
+    const goal = goalOf(it);
+    if (it.kind === 'goal') {
+      const st = goal && goal.steps[goalRef(it).i], open = () => { Z.go('fleet'); if (goal) Z.fleet.select(goal.path); };
+      const act = (a, l, cls) => h('button', { class: 'btn ' + (cls || ''), type: 'button', text: l, onclick: async () => { try { await Z.api('/api/fleet/act', { goal: goal.id, act: a }); await refresh(); renderInsp(true); } catch (e) { Z.toast(e.message, 'warn', 8000); } } });
+      actions = [goal ? h('ol', { class: 'cal-relay' }, goal.steps.map((x, k) => { const ref = { status: x.status === 'todo' ? 'planned' : x.status, source: `goal #${goal.id} step ${k + 1}`, agent: x.by || x.agent }; return h('li', { class: k === goalRef(it).i ? 'cur' : '' }, Z.stepMark(markOf(ref).state, Object.assign(markOf(ref), { size: 20 })), h('span', { class: 'grow', text: x.title }), h('span', { class: 'muted small', text: nameOf(ref.agent) })); })) : null,
+        st && st.note ? h('p', { class: 'small', text: st.note }) : null,
+        st && st.report ? h('details', {}, h('summary', { class: 'small', text: 'Report' }), h('pre', { class: 'sd-pre', text: st.report })) : null,
+        h('div', { class: 'cal-actions' }, goal && goal.status === 'armed' ? act('pause', 'Pause the goal') : goal && goal.status !== 'done' ? act('start', '▶ Start the goal', 'primary') : null, h('button', { class: 'btn', type: 'button', text: 'Open in Projects', onclick: open }))];
+    } else if (it.kind === 'plan') {
       const pid = planId(it);
       const p = planById(pid) || { id: pid, agent: it.agent, title: it.title, start: it.start, minutes: (it.end - it.start) / 60, why: it.why, project: '', folders: [] };
       actions = h('div', { class: 'cal-edit' }, h('h3', { class: 'cal-h3', text: it.occ ? 'EDIT THE SERIES ↻' : 'EDIT THIS BLOCK' }),
+        (it.pk || 'work') === 'work' ? h('div', { class: 'cal-togoal' }, h('span', { class: 'small muted', text: 'A block only reserves time. Make it a goal and the agent does the work.' }), h('button', { class: 'btn primary', type: 'button', text: '⚑ Make it a goal', onclick: () => blockToGoal(p) })) : null,
         planForm(p, { extra: deleteBtn(pid), onDirty: () => { box.dataset.dirty = '1'; },
           onSaved: (r) => { delete box.dataset.dirty; C.sel = { item: `plan #${r.id}|${r.agent}` }; refresh().then(() => { if (C.tl) C.tl.mark(C.sel && C.sel.item); renderInsp(true); }); } }));
+    } else if (isTrail(it)) {
+      actions = h('div', { class: 'cal-actions' }, h('button', { class: 'btn primary', type: 'button', text: 'Project history and routines', onclick: (e) => openHistory(it, e.currentTarget) }),
+        h('button', { class: 'btn', type: 'button', text: 'Agent’s schedule', onclick: () => selectAgent(it.agent) }));
     } else if (it.kind === 'run_step') {
       actions = h('div', { class: 'cal-actions' }, h('button', { class: 'btn primary', type: 'button', text: 'Open in Swarm › Pipelines', onclick: () => openSwarm(it) }),
         h('button', { class: 'btn', type: 'button', text: 'Agent’s schedule', onclick: () => selectAgent(it.agent) }));
@@ -1210,14 +1388,14 @@
       actions = [h('p', { class: 'muted small', text: 'Standing orders are set in the native Team view; the calendar shows when the next one fires.' }),
         h('div', { class: 'cal-actions' }, h('button', { class: 'btn', type: 'button', text: 'Agent’s schedule', onclick: () => selectAgent(it.agent) }))];
     }
-    box.replaceChildren(head(it.title, it.kind === 'plan' ? PK[it.pk || 'work'] : (KIND[it.kind] || it.kind)),
+    box.replaceChildren(head(it.title, it.kind === 'plan' ? PK[it.pk || 'work'] : (routineId(it) ? 'Routine' : KIND[it.kind] || it.kind)),
       h('div', { class: 'cal-insp-st' }, chip(it.status), it.repeat ? h('span', { class: 'tl-rec', text: '↻ ' + repeatText(it.repeat) }) : null),
       h('div', { class: 'cal-kv' },
-        kv('WHO', whoEl(it.agent)), it.with ? kv('WITH', whoEl(it.with)) : null, a ? kv('MODEL', modelBadge(a)) : null,
-        kv('WHAT', it.title, 'what'), kv('WHERE', it.project || '— no project'),
+        kv('WHO', whoEl(it.agent)), it.with ? kv('WITH', whoEl(it.with)) : null, a && !isTerm(a.id) ? kv('MODEL', it.kind === 'goal' && goal && goal.steps[goalRef(it).i].model ? goal.steps[goalRef(it).i].model : modelBadge(a)) : null,
+        kv('WHAT', it.title, 'what'), goal ? kv('GOAL', goal.title) : null, kv('WHERE', it.project || '— no project'),
         it.kind === 'plan' ? kv('POPS OUT', popText(it.start, it.end, nowS())) : null,
-        kv('WHEN', whenText(it, nowS())), it.how ? kv('HOW', it.how) : null,
-        kv('WHY', it.why || '— no reason given', 'why'), kv('SOURCE', it.source, 'mono')),
+        kv('WHEN', whenText(it, nowS())), it.how ? kv(it.kind === 'turn' ? 'REPLY' : 'HOW', it.how) : null,
+        isTrail(it) ? null : [kv('WHY', it.why || '— no reason given', 'why'), kv('SOURCE', it.source, 'mono')]),
       actions);
   }
 
@@ -1227,7 +1405,7 @@
     if (!d) { C.strip.replaceChildren(h('span', { class: C.err ? 'cal-errline' : 'muted', text: C.err ? `✕ Could not load the schedule: ${C.err}. Retrying every 5 s.` : 'Loading the schedule…' })); return; }
     const now = nowS();
     const running = d.items.filter((i) => i.status === 'running');
-    const next24 = d.items.filter((i) => i.status === 'planned' && i.start > now && i.start <= now + DAY).sort((a, b) => a.start - b.start);
+    const next24 = d.items.filter((i) => i.status === 'planned' && !i.mirror && i.start > now && i.start <= now + DAY).sort((a, b) => a.start - b.start);
     const nx = next24[0];
     C.strip.replaceChildren(
       h('span', { class: 'eyebrow', text: 'now' }),
@@ -1242,64 +1420,102 @@
 
   // ── ∞ loops: 24 h clock ring, recurring blocks as arcs ──
   /**
-   * Build the loop view. Each agent with recurring work gets a ring (inner → outer);
-   * an occurrence starting at local second s of the day spans angle dayAngle(s) for
-   * len/DAY·2π. Occurrences of the coming 24 h are drawn; a series that does not fire in
-   * that window shows its next occurrence dashed. One-off blocks of the next 24 h sit on a thin outer ring.
+   * Routines shown in the loop view: the server's list when loaded, otherwise read back from the planned runs.
+   * next = start of the next run (0 = none); off = why it will not run by itself.
    */
-  function loopView(d, now, geo, onPick) {
+  function routinesOf(d, game, now) {
+    const runs = (d.items || []).filter((i) => routineId(i) && i.end > now).sort((x, y) => x.start - y.start);
+    if (game && Array.isArray(game.routines)) {
+      const label = (k) => ((game.kinds || []).find((x) => x.id === k) || {}).label || k;
+      return game.routines.map((x) => {
+        const cycle = x.cycle || [], off = x.locked ? 'locked' : x.enabled === false ? 'paused' : '', first = runs.find((i) => routineId(i) === x.id);
+        return { id: x.id, agent: 'term:' + x.agent, project: x.name, title: label(cycle.length ? x.now_kind || x.kind : x.kind), every: repeatText({ every_min: x.every_h * 60 }),
+          loop: cycle.length > 1 ? cycle.map(label).join(' → ') : '', off, next: off ? 0 : first ? first.start : x.next || 0 };
+      });
+    }
+    const by = new Map();
+    for (const i of runs) if (!by.has(routineId(i))) by.set(routineId(i), { id: routineId(i), agent: i.agent, project: i.project, title: String(i.title).replace(/^↻\s*/, '').split(' · ')[0], every: '', loop: '', off: '', next: i.start });
+    return [...by.values()];
+  }
+  /**
+   * Build the loop view: one ring per agent (inner → outer). A block starting at local second s of the day
+   * spans angle dayAngle(s) for len/DAY·2π. Repeating calendar blocks fill the ring; terminal agents split
+   * theirs: planned routine runs of the coming 24 h outside, turns of the last 24 h faint inside.
+   * A loop that does not fire in the coming 24 h shows its next run dashed. One-off blocks sit on a thin outer ring.
+   */
+  function loopView(d, now, geo, game, on) {
     const recurring = (d.plans || []).filter((p) => !p.deleted && p.repeat && p.repeat.every_min > 0);
-    const agents = [...new Set(recurring.map((p) => p.agent))].slice(0, geo.maxRings);
-    const n = Math.max(1, agents.length), outer = geo.r0 + n * (geo.ring + geo.gap), S = geo.size, cx = S / 2, cy = S / 2;
-    const labelR = Math.max(outer + 30, geo.labelR);
+    const routines = routinesOf(d, game, now);
+    const runs = (d.items || []).filter((i) => routineId(i) && i.end > now && i.start <= now + DAY);
+    const turns = (d.items || []).filter((i) => i.kind === 'turn' && i.start <= now && (i.status === 'running' || i.end > now - DAY));
+    const every = [...new Set([...recurring.map((p) => p.agent), ...routines.filter((x) => !x.off).map((x) => x.agent), ...runs.map((i) => i.agent), ...turns.map((i) => i.agent)])];
+    const agents = every.slice(0, geo.maxRings), n = Math.max(1, agents.length), ring = Math.min(geo.ring, (geo.rMax - geo.r0) / n - geo.gap);
+    const outer = geo.r0 + n * (ring + geo.gap), S = geo.size, cx = S / 2, cy = S / 2;
+    const labelR = Math.max(outer + 30, geo.labelR), rad = (secs) => secs / DAY * 2 * Math.PI;
     const kids = [h('svg:circle', { cx, cy, r: outer + 14, class: 'lp-face' })];
     for (let i = 0; i < 24; i++) {                                 // hour ticks + labels every 3 h
       const a = dayAngle(i * HOUR), [x0, y0] = polar(cx, cy, outer + 6, a), [x1, y1] = polar(cx, cy, outer + (i % 3 ? 10 : 16), a);
       kids.push(h('svg:line', { x1: x0, y1: y0, x2: x1, y2: y1, class: 'lp-tick' + (i % 6 ? '' : ' major') }));
       if (i % 3 === 0) { const [lx, ly] = polar(cx, cy, labelR, a); kids.push(h('svg:text', { x: lx, y: ly + 4, class: 'lp-hour', 'text-anchor': 'middle' }, pad(i))); }
     }
+    const arc = (r0, r1, start, end, least, cls, id, tip, pick) => {
+      const a0 = dayAngle(secOfDay(start));
+      kids.push(h('svg:path', { d: arcPath(cx, cy, r0, r1, a0, a0 + Math.max(least, rad(end - start))), class: cls, style: `--ag:${hueColor(id)}`, onclick: pick }, h('svg:title', {}, tip)));
+    };
     agents.forEach((id, i) => {
-      const r0 = geo.r0 + i * (geo.ring + geo.gap), r1 = r0 + geo.ring;
-      kids.push(h('svg:circle', { cx, cy, r: (r0 + r1) / 2, class: 'lp-track', 'stroke-width': geo.ring }));
+      const r0 = geo.r0 + i * (ring + geo.gap), r1 = r0 + ring, mid = r0 + ring * 0.42;
+      kids.push(h('svg:circle', { cx, cy, r: (r0 + r1) / 2, class: 'lp-track', 'stroke-width': ring }));
       for (const p of recurring.filter((x) => x.agent === id)) {
         let occ = expandRepeat(p, now, now + DAY, 96), dim = false;              // the coming cycle (24 h from now)
         if (!occ.length) { occ = expandRepeat(p, now, now + 8 * DAY, 1); dim = true; }
-        for (const o of occ) {
-          const a0 = dayAngle(secOfDay(o.start)), a1 = a0 + Math.max(0.025, (o.end - o.start) / DAY * 2 * Math.PI);
-          const live = o.start <= now && now < o.end;
-          kids.push(h('svg:path', { d: arcPath(cx, cy, r0 + 2, r1 - 2, a0, a1), class: `lp-arc pk-${p.kind || 'work'}${dim ? ' dim' : ''}${live ? ' live' : ''}`, style: `--ag:${hueColor(id)}`,
-            onclick: () => onPick(p) }, h('svg:title', {}, `${nameOf(id)} · ${p.title} · ${hm(o.start)}–${hm(o.end)} · ↻ ${repeatText(p.repeat)}`)));
-        }
+        for (const o of occ) arc(r0 + 1, r1 - 1, o.start, o.end, 0.025, `lp-arc pk-${p.kind || 'work'}${dim ? ' dim' : ''}${o.start <= now && now < o.end ? ' live' : ''}`, id, `${nameOf(id)} · ${p.title} · ${hm(o.start)}–${hm(o.end)} · ↻ ${repeatText(p.repeat)}`, () => on.plan(p));
       }
+      const loud = (t) => (t.status === 'done' ? 0 : t.status === 'failed' ? 2 : 1);    // failed ones are drawn last, on top
+      for (const t of turns.filter((x) => x.agent === id).sort((x, y) => loud(x) - loud(y))) {
+        const s = Math.max(t.start, now - DAY), e = t.status === 'running' ? now : t.end;
+        arc(r0 + 1, mid - 0.5, s, e, loud(t) ? 0.035 : 0.014, `lp-turn s-${stCls(t.status)}`, id, `${nameOf(id)} · ${t.project} · ${t.title} · ${WORD[t.status] || t.status} · ${hm(t.start)}–${hm(e)}`, () => on.item(t));
+      }
+      for (const o of runs.filter((x) => x.agent === id)) arc(mid + 0.5, r1 - 1, o.start, o.end, 0.03, 'lp-arc lp-run', id, `${nameOf(id)} · ${o.title} · planned ${hm(o.start)}`, () => on.item(o));
+      for (const x of routines.filter((y) => y.agent === id && !y.off && y.next > now + DAY)) arc(mid + 0.5, r1 - 1, x.next, x.next + 25 * MIN, 0.05, 'lp-arc lp-run dim', id, `${nameOf(id)} · ${x.title} · ${x.project} · next ${dayLabel(x.next)} ${hm(x.next)}`, () => on.routine(x));
     });
     const oneOff = (d.items || []).filter((i) => i.kind === 'plan' && !i.repeat && !i.mirror && i.end > now && i.start < now + DAY);
-    for (const it of oneOff) {
-      const a0 = dayAngle(secOfDay(it.start)), a1 = a0 + Math.max(0.02, (it.end - it.start) / DAY * 2 * Math.PI);
-      kids.push(h('svg:path', { d: arcPath(cx, cy, outer + 1, outer + 5, a0, a1), class: 'lp-once', style: `--ag:${hueColor(it.agent)}` }, h('svg:title', {}, `${nameOf(it.agent)} · ${it.title} · ${hm(it.start)} (one-off)`)));
-    }
-    const an = dayAngle(secOfDay(now)), [hx, hy] = polar(cx, cy, outer + 18, an), [hx0, hy0] = polar(cx, cy, geo.r0 - 18, an);
+    for (const it of oneOff) arc(outer + 1, outer + 5, it.start, it.end, 0.02, 'lp-once', it.agent, `${nameOf(it.agent)} · ${it.title} · ${hm(it.start)} (one-off)`, () => on.item(it));
+    const an = dayAngle(secOfDay(now)), [hx, hy] = polar(cx, cy, outer + 18, an), [hx0, hy0] = polar(cx, cy, geo.r0 - 12, an);
     kids.push(h('svg:line', { x1: hx0, y1: hy0, x2: hx, y2: hy, class: 'lp-now' }), h('svg:circle', { cx: hx, cy: hy, r: 4.5, class: 'lp-now-dot' }),
       h('svg:text', { x: cx, y: cy - 4, class: 'lp-clock', 'text-anchor': 'middle' }, hm(now)),
       h('svg:text', { x: cx, y: cy + 16, class: 'lp-sub', 'text-anchor': 'middle' }, '24 h cycle'));
-    const svg = h('svg:svg', { class: 'lp-svg', viewBox: `0 0 ${S} ${S}`, role: 'img', 'aria-label': '24 hour clock with recurring blocks as arcs' }, kids);
+    const svg = h('svg:svg', { class: 'lp-svg', viewBox: `0 0 ${S} ${S}`, role: 'img', 'aria-label': `24 hour clock, one ring per agent: ${runs.length} planned routine runs, ${turns.length} turns of the last 24 hours` }, kids);
     const nextOf = (p) => (expandRepeat(p, now, now + 60 * DAY, 1)[0] || {}).start;
-    const list = recurring.slice().sort((x, y) => (nextOf(x) || 9e15) - (nextOf(y) || 9e15)).map((p) => {
-      const nx = nextOf(p);
-      return h('button', { class: 'lp-item', type: 'button', style: `--ag:${hueColor(p.agent)}`, onclick: () => onPick(p) },
-        h('span', { class: 'lp-badge pk-' + (p.kind || 'work'), text: '↻' }),
-        h('span', { class: 'lp-item-main' }, h('span', { class: 'lp-item-t', text: p.title }),
-          h('span', { class: 'lp-item-s', text: `${nameOf(p.agent)}${p.with ? ' ⇄ ' + nameOf(p.with) : ''} · ${hm(p.start)} · ${dur(p.minutes * 60)} · ${repeatText(p.repeat)}` })),
-        h('span', { class: 'lp-item-n mono', text: nx ? rel(nx, now) : 'ended' }));
-    });
+    const row = (id, title, sub, right, pick, cls, tip) => h('button', { class: 'lp-item' + (cls || ''), type: 'button', title: tip || null, style: `--ag:${hueColor(id)}`, onclick: pick },
+      h('span', { class: 'lp-badge', text: '↻' }), h('span', { class: 'lp-item-main' }, h('span', { class: 'lp-item-t', text: title }), h('span', { class: 'lp-item-s', text: sub })), h('span', { class: 'lp-item-n mono', text: right }));
+    const list = [
+      ...routines.map((x) => [x.next || 9e15, () => row(x.agent, `${x.title} · ${x.project}`, [nameOf(x.agent), x.every, x.loop && 'loop: ' + x.loop].filter(Boolean).join(' · '), x.off || (x.next ? (x.next <= now ? 'due' : rel(x.next, now)) : '—'), () => on.routine(x), x.off ? ' off' : '', x.loop)]),
+      ...recurring.map((p) => { const nx = nextOf(p); return [nx || 9e15, () => row(p.agent, p.title, `${nameOf(p.agent)}${p.with ? ' ⇄ ' + nameOf(p.with) : ''} · ${hm(p.start)} · ${dur(p.minutes * 60)} · ${repeatText(p.repeat)}`, nx ? rel(nx, now) : 'ended', () => on.plan(p))]; }),
+    ].sort((x, y) => x[0] - y[0]).map((x) => x[1]());
+    const say = (id) => { const ts = turns.filter((t) => t.agent === id), bad = ts.filter((t) => t.status === 'failed').length; return nameOf(id) + (ts.length ? ` · ${ts.length} turn${ts.length > 1 ? 's' : ''}${bad ? `, ${bad} failed` : ''}` : ''); };
     return h('div', { class: 'lp', 'data-c': 'Calendar/Loops' },
       h('div', { class: 'lp-ring' }, svg),
-      h('div', { class: 'lp-side' }, h('div', { class: 'eyebrow', text: 'cycles · period & frequency' }),
-        list.length ? h('div', { class: 'lp-list' }, list) : h('p', { class: 'muted small', text: 'No recurring blocks yet. Open a block and set REPEAT ↻ (every hour, daily, weekdays…) — it becomes a loop here.' }),
-        agents.length ? h('div', { class: 'lp-legend' }, agents.map((id, i) => h('span', { style: `--ag:${hueColor(id)}` }, h('span', { class: 'cal-pal-dot' }), `ring ${i + 1} · ${nameOf(id)}`))) : null));
+      h('div', { class: 'lp-side' }, h('div', { class: 'eyebrow', text: 'routines and repeating blocks, next first' }),
+        list.length ? h('div', { class: 'lp-list' }, list) : h('p', { class: 'muted small', text: 'Nothing repeats yet. Create a routine on the main page (Routines › + Routine…) and its agent works on a project every hour, day or week. Or open a block in the calendar and set REPEAT ↻. Both show up here as loops.' }),
+        agents.length ? h('div', { class: 'eyebrow lp-gap', text: 'rings, inside to outside' }) : null,
+        agents.length ? h('div', { class: 'lp-legend' }, agents.map((id, i) => h('span', { style: `--ag:${hueColor(id)}` }, h('span', { class: 'cal-pal-dot' }), `${i + 1} · ${say(id)}`)), every.length > agents.length ? h('span', { text: `${every.length - agents.length} more agents have no ring` }) : null) : null,
+        agents.length ? h('div', { class: 'lp-legend' }, [['run', 'planned, next 24 h'], ['later', 'next run is later'], ['past', 'turn, last 24 h'], ['bad', 'failed turn'], ['cut', 'interrupted']].map(([c, t]) => h('span', {}, h('i', { class: 'lp-key ' + c }), t))) : null));
   }
   function paintLoop() {
     if (!C.loopEl || C.zoom !== 'loop') return;
-    C.loopEl.replaceChildren(C.d ? loopView(C.d, nowS(), LOOP, (p) => { C.sel = { item: `plan #${p.id}|${p.agent}`, plan: p.id }; renderInsp(true); }) : h('p', { class: 'muted', text: 'Loading…' }));
+    if (!C.d) { C.loopEl._sig = ''; C.loopEl.replaceChildren(h('p', { class: 'muted', text: 'Loading…' })); return; }
+    const now = nowS(), sig = JSON.stringify([Math.floor(now / 60), C.d.items.map((i) => [keyOf(i), i.status]), C.d.plans, C.game && C.game.routines]);
+    if (C.loopEl._sig === sig) return;                       // rebuilt once a minute or on change, so hover and focus survive the 5 s refresh
+    C.loopEl._sig = sig;
+    C.loopEl.replaceChildren(loopView(C.d, now, LOOP, C.game, {
+      plan: (p) => { C.sel = { item: `plan #${p.id}|${p.agent}`, plan: p.id }; renderInsp(true); },
+      item: (it) => { C.sel = { item: keyOf(it), snap: it }; renderInsp(true); },
+      routine: (x) => {
+        const run = C.d.items.filter((i) => routineId(i) === x.id && i.end > now).sort((a, b) => a.start - b.start)[0];
+        const it = run || { kind: 'order', agent: x.agent, title: `↻ ${x.title} · ${x.project}`, project: x.project, start: x.next || now, end: (x.next || now) + 25 * MIN, status: x.off ? 'skipped' : 'planned', estimated: true, how: x.off ? `This routine is ${x.off}: it does not run by itself.` : '', source: 'routine ' + x.id };
+        C.sel = { item: keyOf(it), snap: it }; renderInsp(true);
+      },
+    }));
   }
 
   function paint() {
@@ -1307,8 +1523,9 @@
     applyAccent();
     const d = C.d;
     if (!d) { C.tl.setData({ rows: [], items: [] }); paintStrip(); return; }
+    addTermAgents(d);
     C.byId = new Map(d.agents.map((a) => [a.id, a]));
-    const palSig = d.agents.map((a) => a.id + a.model).join() + !!C.hermes + (d.plans || []).length + d.items.map((i) => i.agent).join();
+    const palSig = d.agents.map((a) => a.id + a.model).join() + JSON.stringify(((C.fleet && C.fleet.agents) || []).map((a) => [a.rank, a.share])) + !!C.hermes + (d.plans || []).length + d.items.map((i) => i.agent).join();
     if (C.pal && C.pal._sig !== palSig) { C.pal._sig = palSig; paintPalette(); }
     C.byAgent = new Map();
     for (const i of d.items) { if (!C.byAgent.has(i.agent)) C.byAgent.set(i.agent, []); C.byAgent.get(i.agent).push(i); }
@@ -1320,11 +1537,15 @@
     if (!C.tl) return;
     const [a, b] = C.tl.range(), s = b - a;
     let from = Math.floor(a - s / 2), to = Math.ceil(b + s / 2);
+    const loop = C.zoom === 'loop';
+    if (loop) { from = Math.floor(nowS() - DAY); to = Math.ceil(nowS() + DAY + MIN); }   // the clock shows ±24 h, wherever the timeline is
     if (to - from > MAXW) { const m = (a + b) / 2; from = Math.floor(m - MAXW / 2); to = from + MAXW; }
     const seq = ++C.seq;
     try {
-      const d = await Z.api(`/api/schedule?from=${from}&to=${to}`);
+      const [d, fl, game] = await Promise.all([Z.api(`/api/schedule?from=${from}&to=${to}`), Z.api('/api/fleet').catch(() => null), loop ? Z.api('/api/game').catch(() => null) : null]);
       if (seq !== C.seq || !C.tl) return;
+      if (fl) C.fleet = fl;
+      if (game) C.game = game;
       C.skew = d.now - Date.now() / 1000; C.err = '';
       d.items = decorate(d, from, to, d.now);
       let sd = d;
@@ -1352,7 +1573,7 @@
       for (const btn of C.zoomBtns) btn.setAttribute('aria-pressed', String(z ? btn.dataset.zoom === z[0] : false));
       if (!moving) { clearTimeout(C.spanT); C.spanT = setTimeout(() => { if (C.zoom === 'loop') return; LS('span', String(Math.round(b - a))); LS('zoom', z ? z[0] : 'free'); }, 400); }
     }
-    if (!moving && C.d && (a < C.from || b > C.to)) { clearTimeout(C.refreshT); C.refreshT = setTimeout(refresh, 250); }
+    if (!moving && C.zoom !== 'loop' && C.d && (a < C.from || b > C.to)) { clearTimeout(C.refreshT); C.refreshT = setTimeout(refresh, 250); }
   }
   function setZoom(id) {
     C.zoom = id; LS('zoom', id);
@@ -1360,16 +1581,17 @@
     const loop = id === 'loop';
     C.host.classList.toggle('hidden', loop); C.loopEl.classList.toggle('hidden', !loop);
     C.root.classList.toggle('is-loop', loop);
-    if (loop) { paintLoop(); Z.track('reach', 'calendar/loops'); return; }
+    if (loop) { C.loopEl._sig = ''; paintLoop(); refresh(); Z.track('reach', 'calendar/loops'); return; }
     const z = ZOOMS.find((x) => x[0] === id);
     if (z && C.tl) C.tl.span(z[2], true);
   }
   function makeTimeline(range) {
     if (C.tl) C.tl.destroy();
     C.tl = new Timeline(C.host, {
-      labelW: 260, labelH: 64, colW: 170, rowH: 52, groupH: 30, vertical: C.vert, log: C.log, from: range[0], to: range[1],
-      corner: C.vert ? [h('span', { class: 'eyebrow', text: 'when ↓' })] : [h('span', { class: 'eyebrow', text: 'who · model · project' }), h('span', { class: 'grow' }), h('span', { class: 'eyebrow', text: 'when →' })],
-      label: labelOf, labelSig, who, onSelect: select, onPlan: openDraft, onMove: movePlan, onRange, barInfo,
+      labelW: 260, labelH: 64, colW: 170, rowH: 62, groupH: 30, vertical: C.vert, log: C.log, from: range[0], to: range[1],
+      corner: null,
+      label: labelOf, labelSig, who, onSelect: select, onPlan: openDraft, onMove: movePlan, canMove, laneOf: (it) => (C.by === 'project' ? (it.mirror ? null : it.project || '') : it.agent), onRange, barInfo,
+      trailPlace: (it) => (C.by === 'project' ? nameOf(it.agent) : it.project),
       snapMin: SNAP_MIN, minPlanMin: MIN_PLAN_MIN, maxPlanMin: MAX_PLAN_MIN, planColors: PLAN_COLORS,
       hintEmpty: ([a, b]) => `Nothing scheduled ${hm(a)} – ${sameDay(a, b) ? hm(b) : dayLabel(b) + ' ' + hm(b)}. Drag an agent from the list onto the calendar.`,
       emptyText: () => (C.err ? `✕ The schedule could not be loaded (${C.err}). Retrying every 5 s.`
@@ -1402,7 +1624,7 @@
     C.strip = h('div', { class: 'cal-strip', 'data-c': 'Calendar/Now', 'aria-live': 'polite' });
     C.rangeLbl = h('span', { class: 'cal-range mono', title: 'the time window on screen' });
     C.zoomBtns = ZOOMS.map(([id, l, s]) => h('button', { class: 'chip', type: 'button', 'data-zoom': id, 'aria-pressed': String(C.zoom === id), text: l,
-      title: s ? `show ${l} from just before now` : 'recurring work as cycles on a 24 h clock', onclick: () => setZoom(id) }));
+      title: s ? `show ${l} with now in the middle` : 'routines and repeating blocks on a 24 h clock', onclick: () => setZoom(id) }));
     C.slider = h('input', { class: 'cal-slider', type: 'range', min: 0, max: 1000, step: 1, 'aria-label': 'compress or expand the timeline',
       title: 'compress ← → expand (also ⌘/ctrl-scroll or pinch)', oninput: () => { const [lo, hi] = spanBounds(); if (C.tl) C.tl.setSpanU(sliderToSpan(1000 - Number(C.slider.value), lo, hi)); } });
     const seg = (label, kids) => h('span', { class: 'cal-grp' }, h('span', { class: 'eyebrow', text: label }), h('span', { class: 'cal-seg', role: 'group', 'aria-label': label }, kids));
@@ -1411,15 +1633,16 @@
       h('button', { class: 'btn', type: 'button', text: 'Now', title: 'glide back to now (T)', onclick: () => { if (C.zoom === 'loop') setZoom('1d'); else if (C.tl) C.tl.today(); } }),
       h('span', { class: 'cal-seg' }, tb({ 'aria-label': 'earlier' }, '‹', 'earlier (←)', () => C.tl && C.tl.pan(-0.5)), tb({ 'aria-label': 'later' }, '›', 'later (→)', () => C.tl && C.tl.pan(0.5))),
       seg('zoom', C.zoomBtns),
-      h('span', { class: 'cal-grp' }, h('span', { class: 'eyebrow', text: 'compress' }), C.slider),
-      seg('time', [tb({ 'data-scale': 'lin', 'aria-pressed': String(!C.log) }, 'linear', 'evenly spaced time', () => setLog(false)),
-        tb({ 'data-scale': 'log', 'aria-pressed': String(C.log) }, 'log', 'logarithmic: detail near now, far future compressed', () => setLog(true))]),
-      seg('layout', [tb({ 'data-orient': 'h', 'aria-pressed': String(!C.vert) }, '⇥ horizontal', 'time runs left → right', () => setOrientation(false)),
-        tb({ 'data-orient': 'v', 'aria-pressed': String(C.vert) }, '⤓ vertical', 'time runs top → bottom, agents are columns', () => setOrientation(true))]),
+      seg('lanes', [['agent', 'agents'], ['project', 'projects']].map(([k, l]) => tb({ 'data-by': k, 'aria-pressed': String(C.by === k) }, l, `one lane per ${k}`, () => { C.by = k; LS('by', k); for (const b of Z.$$('[data-by]', C.root)) b.setAttribute('aria-pressed', String(b.dataset.by === k)); paint(); }))),
+      h('span', { class: 'cal-grp' }, C.slider),
+      tb({ 'data-scale': 'log', 'aria-pressed': String(C.log) }, 'near-now focus', 'logarithmic time: detail near now, the far future compressed', () => setLog(!C.log)),
+      tb({ 'data-orient': 'v', 'aria-pressed': String(C.vert) }, 'vertical', 'time runs top to bottom, lanes become columns', () => setOrientation(!C.vert)),
       h('span', { class: 'grow' }), C.rangeLbl);
     const legend = h('div', { class: 'cal-legend', 'aria-label': 'legend' },
+      MARKS.map(([st, txt, o]) => h('span', { class: 'cal-lg' }, Z.stepMark(st, Object.assign({ size: 15 }, o)), txt)), h('span', { class: 'cal-dot', text: '·' }),
       LEGEND.map(([cls, txt]) => h('span', { class: 'cal-lg' }, h('span', { class: 'cal-sw tl-bar k-plan ' + cls }), txt)),
-      h('span', { class: 'cal-lg' }, h('span', { class: 'tl-rec', text: '↻' }), 'recurring'),
+      h('span', { class: 'cal-lg' }, h('span', { class: 'tl-rec', text: '↻' }), 'recurring'), h('span', { class: 'cal-dot', text: '·' }),
+      TRAIL_LEGEND.map(([cls, txt]) => h('span', { class: 'cal-lg' }, h('span', { class: 'cal-sw tl-bar is-trail ' + cls }), txt)),
       h('span', { class: 'grow' }),
       h('span', { class: 'muted small', text: 'drag time axis or Shift+drag to pan · ⌘/ctrl-scroll or pinch zooms at the cursor' }));
     C.host = h('div', { class: 'cal-host well', 'data-c': 'Calendar/Grid' });
@@ -1442,7 +1665,7 @@
     await refresh();
     if (Z.calendarFocus && C.d) {
       const k = Z.calendarFocus; Z.calendarFocus = null;
-      const it = C.d.items.find((i) => keyOf(i) === k);
+      const it = findItem(C.d.items, k);
       if (it) focusItem(it);
     }
     C.timer = setInterval(() => { if (Z.view === 'calendar' && !document.hidden && C.tl && !C.tl.busy) refresh(); }, 5000);
@@ -1453,7 +1676,7 @@
     document.removeEventListener('keydown', onEsc);
     removeEventListener('storage', onStorage);
     if (C.tl) { C.tl.destroy(); C.tl = null; }
-    C.sel = null; C.d = null; C.sd = null; C.err = ''; C.inspSig = ''; C.seq++;
+    C.sel = null; C.d = null; C.sd = null; C.game = null; C.err = ''; C.inspSig = ''; C.seq++;
   }
   Z.register('calendar', { title: 'Calendar', render, leave });
   Z.calendar = { refresh: () => refresh(), keyOf, focus: (key) => { Z.calendarFocus = key; Z.go('calendar'); }, applyAccent, _state: () => C };
@@ -1474,7 +1697,7 @@
     const born = Date.now();
     const tl = new Timeline(body, {
       nav: false, readOnly: true, compact: true, labelW: opts.labelW || 150, rowH: 26, groupH: 26,
-      who: (id) => { const a = map.get(id); return { name: a ? a.short || a.name : Z.nameOf(id), model: a ? a.model + (a.model_source === 'assigned' ? '' : ' (default)') : '' }; },
+      who: (id) => { const a = map.get(id); return { name: a ? a.short || a.name : plainName(id), model: a ? a.model + (a.model_source === 'assigned' ? '' : ' (default)') : '' }; },
       label: (r) => {
         const a = r.agent;
         return h('button', { class: 'mini-who', type: 'button', title: `${a.name} · MODEL ${a.model}${a.model_source === 'assigned' ? '' : ' (default)'} · open the Calendar`, onclick: () => Z.go('calendar') },

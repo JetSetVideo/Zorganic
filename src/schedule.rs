@@ -14,7 +14,7 @@ pub const DEFAULT_STEP_SECS: f64 = 30.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub agent: String,
-    /// run_step · order · plan
+    /// run_step · turn · order · plan · goal
     pub kind: &'static str,
     pub title: String,
     pub project: String,

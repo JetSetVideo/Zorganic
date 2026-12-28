@@ -165,6 +165,7 @@ pub struct Mission {
     pub task: String,
     pub runner: String,
     pub model: String,
+    /// "read" = look only; "check" = look and run builds/tests, no edit tools;
     /// "safe" = edits + build/test/git-commit commands only; "full" = no
     /// permission prompts (only allowed inside a worktree).
     pub autonomy: String,
@@ -194,6 +195,10 @@ pub struct Mission {
     pub source: String,
     /// Mission this one was retargeted or re-run from.
     pub from: u64,
+    /// Fleet goal this run belongs to (0 = none): all its steps share one worktree.
+    pub goal: u64,
+    /// Graph agent that runs it ("agent:programmer"), empty for a plain expert.
+    pub agent: String,
 }
 
 pub fn slug(s: &str) -> String {
@@ -249,6 +254,8 @@ impl Mission {
             ("result", Json::str(&self.result)),
             ("source", Json::str(&self.source)),
             ("from", num(self.from)),
+            ("goal", num(self.goal)),
+            ("agent", Json::str(&self.agent)),
         ])
     }
 
@@ -288,6 +295,8 @@ impl Mission {
             result: s("result"),
             source: s("source"),
             from: n("from") as u64,
+            goal: n("goal") as u64,
+            agent: s("agent"),
         })
     }
 }
@@ -305,6 +314,8 @@ pub struct Draft {
     pub not_before: u64,
     pub max_minutes: u32,
     pub source: String,
+    pub goal: u64,
+    pub agent: String,
 }
 
 impl Draft {
@@ -322,6 +333,8 @@ impl Draft {
             not_before: j.get("not_before").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u64,
             max_minutes: j.get("max_minutes").and_then(Json::as_f64).unwrap_or(45.0).clamp(1.0, 600.0) as u32,
             source: if s("source").is_empty() { "ui".into() } else { s("source").chars().take(16).collect() },
+            goal: 0,
+            agent: String::new(),
         }
     }
 
@@ -333,8 +346,11 @@ impl Draft {
         if !RUNNERS.iter().any(|(id, _, _)| *id == self.runner) {
             return Err(format!("unknown runner '{}' (claude, hermes or codex)", self.runner));
         }
-        if !matches!(self.autonomy.as_str(), "safe" | "full") {
-            return Err("autonomy must be safe or full".into());
+        if !matches!(self.autonomy.as_str(), "read" | "check" | "safe" | "full") {
+            return Err("autonomy must be read, check, safe or full".into());
+        }
+        if matches!(self.autonomy.as_str(), "read" | "check") && self.runner != "claude" {
+            return Err(format!("{} cannot be held to read-only work; use the claude runner", self.runner));
         }
         if self.autonomy == "full" && !self.isolate {
             return Err("full autonomy is only allowed inside an isolated worktree".into());
@@ -343,8 +359,8 @@ impl Draft {
         if t.is_empty() {
             return Err("describe the task".into());
         }
-        if t.chars().count() > 8000 {
-            return Err("task is longer than 8000 characters".into());
+        if t.chars().count() > 20_000 {
+            return Err("task is longer than 20000 characters".into());
         }
         if self.model.len() > 80 || !self.model.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:[]".contains(c)) {
             return Err("model name has unexpected characters".into());
@@ -389,7 +405,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { max_parallel: 2, paused: false, shift_from: 0, shift_to: 24, notify: false, default_runner: "claude".into() }
+        Settings { max_parallel: 3, paused: false, shift_from: 0, shift_to: 24, notify: false, default_runner: "claude".into() }
     }
 }
 
@@ -639,6 +655,8 @@ impl Missions {
             result: String::new(),
             source: d.source,
             from: 0,
+            goal: d.goal,
+            agent: d.agent,
         });
         self.save();
         Ok(id)
@@ -683,6 +701,8 @@ impl Missions {
             not_before: j.get("not_before").and_then(Json::as_f64).map_or(0, |v| v.max(0.0) as u64),
             max_minutes: j.get("max_minutes").and_then(Json::as_f64).map_or(old.max_minutes, |v| v.clamp(1.0, 600.0) as u32),
             source: s("source").unwrap_or("ui".into()),
+            goal: 0,
+            agent: String::new(),
         };
         d.validate()?;
         if old.active() {
@@ -812,12 +832,16 @@ impl Missions {
                 if self.running() >= self.settings.max_parallel as usize {
                     break;
                 }
-                let busy: Vec<String> = self.list.iter().filter(|m| m.status == "running").map(|m| m.path.clone()).collect();
+                // Without git there is no worktree: the run shares the folder itself.
+                let shared = |m: &Mission| !m.isolate || !Path::new(&m.path).join(".git").exists();
+                let busy: Vec<String> = self.list.iter().filter(|m| m.status == "running" && shared(m)).map(|m| m.path.clone()).collect();
+                let goals: Vec<u64> = self.list.iter().filter(|m| m.status == "running" && m.goal > 0).map(|m| m.goal).collect();
                 let next = self.list.iter().position(|m| {
                     m.status == "queued"
                         && (m.not_before == 1 || (in_shift && m.not_before <= now))
-                        // two non-isolated missions never share one checkout
-                        && (m.isolate || !busy.contains(&m.path))
+                        // two runs never share one checkout, nor one goal's worktree
+                        && (!shared(m) || !busy.contains(&m.path))
+                        && !goals.contains(&m.goal)
                 });
                 let Some(pos) = next else { break };
                 let id = self.list[pos].id;
@@ -848,12 +872,20 @@ impl Missions {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let project = PathBuf::from(&m.path);
         let (workdir, branch) = if m.isolate && project.join(".git").exists() {
-            let branch = format!("zorganic/m{}-{}", m.id, slug(&format!("{}-{}", m.expert, m.task.lines().next().unwrap_or(""))));
-            let wt = self.dir.join("worktrees").join(format!("{:05}-{}", m.id, slug(&m.project)));
+            // The steps of a goal follow each other in ONE worktree, so each step
+            // finds the work of the step before it.
+            let (branch, wt) = if m.goal > 0 {
+                (format!("zorganic/g{}-{}", m.goal, slug(&m.project)), format!("goal-{:05}-{}", m.goal, slug(&m.project)))
+            } else {
+                (format!("zorganic/m{}-{}", m.id, slug(&format!("{}-{}", m.expert, m.task.lines().next().unwrap_or("")))), format!("{:05}-{}", m.id, slug(&m.project)))
+            };
+            let wt = self.dir.join("worktrees").join(wt);
             let _ = std::fs::create_dir_all(wt.parent().unwrap_or(&self.dir));
-            let out = Command::new("git").arg("-C").arg(&project).args(["worktree", "add", "-b", &branch]).arg(&wt).arg("HEAD").env("PATH", crate::flow::child_path()).output().map_err(|e| format!("git: {e}"))?;
-            if !out.status.success() {
-                return Err(format!("git worktree add failed: {}", clip(&String::from_utf8_lossy(&out.stderr), 200)));
+            if !(m.goal > 0 && wt.join(".git").exists()) {
+                let out = Command::new("git").arg("-C").arg(&project).args(["worktree", "add", "-b", &branch]).arg(&wt).arg("HEAD").env("PATH", crate::flow::child_path()).output().map_err(|e| format!("git: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!("git worktree add failed: {}", clip(&String::from_utf8_lossy(&out.stderr), 200)));
+                }
             }
             (wt, branch)
         } else if m.isolate {
@@ -877,11 +909,22 @@ impl Missions {
                 cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--append-system-prompt", &system]);
                 if m.autonomy == "full" {
                     cmd.args(["--permission-mode", "bypassPermissions"]);
-                } else {
+                } else if m.autonomy == "safe" {
                     cmd.args(["--permission-mode", "acceptEdits", "--allowedTools"]);
                     cmd.args(SAFE_TOOLS);
+                } else {
+                    // Print mode refuses every tool that is not listed here.
+                    cmd.args(["--permission-mode", "default", "--allowedTools"]);
+                    cmd.args(READ_TOOLS);
+                    if m.autonomy == "check" {
+                        cmd.args(CHECK_TOOLS);
+                    }
                 }
-                cmd.args(["--disallowedTools", "Bash(git push:*)", "Bash(git remote:*)", "Bash(rm -rf:*)", "Bash(sudo:*)"]);
+                cmd.arg("--disallowedTools");
+                if matches!(m.autonomy.as_str(), "read" | "check") {
+                    cmd.args(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+                }
+                cmd.args([ "Bash(git push:*)", "Bash(git remote:*)", "Bash(rm -rf:*)", "Bash(sudo:*)"]);
                 if !m.model.is_empty() {
                     cmd.args(["--model", &m.model]);
                 }
@@ -998,6 +1041,9 @@ const SAFE_TOOLS: &[&str] = &[
     "Bash(python3:*)", "Bash(pytest:*)", "Bash(uv:*)", "Bash(go:*)", "Bash(make:*)", "Bash(swift:*)", "Bash(xcodebuild:*)",
 ];
 
+const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "TodoWrite", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(ls:*)", "Bash(wc:*)", "Bash(rg:*)", "Bash(grep:*)"];
+const CHECK_TOOLS: &[&str] = &["Bash(cargo:*)", "Bash(deno:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(npx tsc:*)", "Bash(pnpm:*)", "Bash(yarn:*)", "Bash(bun:*)", "Bash(node:*)", "Bash(python3:*)", "Bash(pytest:*)", "Bash(uv:*)", "Bash(go:*)", "Bash(make:*)"];
+
 fn git_out(dir: &Path, args: &[&str]) -> String {
     Command::new("git").arg("-C").arg(dir).args(args).env("PATH", crate::flow::child_path()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
@@ -1023,6 +1069,12 @@ pub fn system_prompt(ex: &Expert, m: &Mission, workdir: &Path, branch: &str, ski
         s.push_str(&have.join("\n"));
         s.push_str("\n\n");
     }
+    if matches!(m.autonomy.as_str(), "read" | "check") {
+        s.push_str("This run is read-only: the edit tools are off. Report, do not change files.\n\n");
+    }
+    if !branch.is_empty() {
+        s.push_str(&format!("The worktree has no installed dependencies or untracked files. The owner's checkout `{}` has them; never write there.\n\n", m.path));
+    }
     s.push_str(
         "## Rules\n\
 - Work only inside this folder. Never push, never force, never delete branches, never touch remotes.\n\
@@ -1039,7 +1091,7 @@ mod tests {
     use super::*;
 
     fn draft(path: &str) -> Draft {
-        Draft { expert: "qa".into(), path: path.into(), project: String::new(), task: "add tests".into(), runner: "claude".into(), model: String::new(), autonomy: "safe".into(), isolate: true, not_before: 0, max_minutes: 30, source: "ui".into() }
+        Draft { expert: "qa".into(), path: path.into(), project: String::new(), task: "add tests".into(), runner: "claude".into(), model: String::new(), autonomy: "safe".into(), isolate: true, not_before: 0, max_minutes: 30, source: "ui".into(), goal: 0, agent: String::new() }
     }
 
     #[test]
